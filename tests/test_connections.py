@@ -15,10 +15,11 @@ from lodol import (
     ConnectInBrowserError,
     Connection,
     ConnectionTest,
-    DeletedConnection,
+    Deleted,
     Lodol,
     NotFoundError,
     PermissionDeniedError,
+    Person,
 )
 from tests.conftest import FakeAPI, FakeClock, respond
 
@@ -26,13 +27,13 @@ from tests.conftest import FakeAPI, FakeClock, respond
 def connection_json(**fields: object) -> dict[str, object]:
     return {
         "id": "6a2b",
-        "app": "stripe",
+        "app_id": "stripe",
         "app_name": "Stripe",
         "name": "Live key",
         "status": "connected",
         "sharing": "workspace",
         "in_use": True,
-        "connected_by_you": True,
+        "connected_by": {"id": "u1", "name": "Ada"},
         "last_test": None,
         "expires_at": None,
         "created_at": "2026-10-01T09:00:00+00:00",
@@ -43,24 +44,26 @@ def connection_json(**fields: object) -> dict[str, object]:
 
 def test_list(client: Lodol, api: FakeAPI) -> None:
     api.queue(
-        respond(200, {"connections": [connection_json()]}),
-        respond(200, {"connections": []}),
+        respond(200, {"connections": [connection_json()], "next_cursor": "1"}),
+        respond(200, {"connections": [], "next_cursor": None}),
+        respond(200, {"connections": [], "next_cursor": None}),
     )
 
     (stripe,) = client.connections.list()
-    nothing = client.connections.list(app=App(id="gmail"))
+    nothing = list(client.connections.list(app=App(id="gmail")))
 
-    assert api.sent(0) == ("GET", "/connections", {})
-    assert api.sent(1) == ("GET", "/connections", {"app": "gmail"})
+    assert api.sent(0) == ("GET", "/connections", {"limit": "100"})
+    assert api.sent(1) == ("GET", "/connections", {"limit": "100", "cursor": "1"})
+    assert api.sent(2) == ("GET", "/connections", {"app_id": "gmail", "limit": "100"})
     assert stripe == Connection(
         id="6a2b",
-        app="stripe",
+        app_id="stripe",
         app_name="Stripe",
         name="Live key",
         status="connected",
         sharing="workspace",
         in_use=True,
-        connected_by_you=True,
+        connected_by=Person(id="u1", name="Ada"),
         created_at=dt.datetime(2026, 10, 1, 9, tzinfo=dt.timezone.utc),
         updated_at=dt.datetime(2026, 10, 1, 9, tzinfo=dt.timezone.utc),
     )
@@ -76,7 +79,7 @@ def test_create(client: Lodol, api: FakeAPI) -> None:
 
     assert api.sent() == ("POST", "/connections", {})
     assert api.body() == {
-        "app": "stripe",
+        "app_id": "stripe",
         "credentials": {"secretKey": "sk_live_x"},
         "name": "Live key",
         "sharing": "personal",
@@ -176,7 +179,7 @@ def test_test_reads_and_is_sent_again(
     tested = {"outcome": "failed", "message": "Revoked", "tested_at": "2026-10-28"}
     api.queue(respond(502), respond(200, connection_json(last_test=tested)))
 
-    connection = client.connections.test(Connection(id="6a2b", app="stripe"))
+    connection = client.connections.test(Connection(id="6a2b", app_id="stripe"))
 
     assert api.sent() == ("POST", "/connections/6a2b/test", {})
     assert "Idempotency-Key" not in api.last.headers
@@ -188,12 +191,12 @@ def test_test_reads_and_is_sent_again(
 
 
 def test_delete(client: Lodol, api: FakeAPI, clock: FakeClock) -> None:
-    removed = {"id": "6a2b", "app": "stripe", "removed": True}
+    removed = {"id": "6a2b", "deleted": True, "restorable_until": None}
     api.queue(respond(503), respond(200, removed))
 
     deleted = client.connections.delete("6a2b")
 
-    assert deleted == DeletedConnection(id="6a2b", app="stripe")
+    assert deleted == Deleted(id="6a2b")
     first, second = api.requests
     assert first.method == "DELETE"
     # Lodol takes a key on this delete, so a retry can't remove twice.

@@ -38,7 +38,6 @@ class StandIn:
                 "id": "665f",
                 "name": "Monthly report",
                 "description": "",
-                "publish_state": "published",
                 "inputs": [
                     {
                         "name": "client",
@@ -89,27 +88,24 @@ class StandIn:
         self.approvals: list[dict[str, Any]] = [
             {
                 "id": "a2",
-                "kind": "reply",
+                "type": "reply",
                 "status": "pending",
                 "title": "PO number?",
-                "execution_id": "r0",
+                "run_id": "r0",
                 "workflow_id": "665f",
             },
             {
                 "id": "a1",
-                "kind": "approval",
+                "type": "approval",
                 "status": "pending",
                 "title": "Send the invoice?",
-                "execution_id": "r0",
+                "run_id": "r0",
                 "workflow_id": "665f",
             },
         ]
         # Workflows the key's member can't see: their approval requests are
         # left out after a page is read, as the server leaves them out.
         self.hidden_workflows: set[str] = set()
-        # False for an older Lodol, which lists approval requests from every
-        # run and workflow whatever execution_id and workflow_id say.
-        self.filters_approvals = True
         self.next_approval_id = 3
         # What the key may do. Without workflows:write it can't create or
         # change workflows.
@@ -136,6 +132,7 @@ class StandIn:
         self.scopes |= {
             "values:read",
             "values:write",
+            "values:delete",
             "connections:read",
             "connections:write",
         }
@@ -143,13 +140,13 @@ class StandIn:
         self.connections: list[dict[str, Any]] = [
             {
                 "id": "6a2b",
-                "app": "slack",
+                "app_id": "slack",
                 "app_name": "Slack",
                 "name": "Acme's Slack",
                 "status": "connected",
                 "sharing": "workspace",
                 "in_use": True,
-                "connected_by_you": False,
+                "connected_by": {"id": "u2", "name": "Kim Park"},
                 "last_test": None,
                 "expires_at": None,
                 "created_at": "2026-10-01T09:00:00+00:00",
@@ -158,9 +155,11 @@ class StandIn:
         ]
         self.values: dict[str, dict[str, Any]] = {
             "6a1f": {
-                "value_id": "6a1f",
+                "id": "6a1f",
                 "name": "price_list",
-                "kind": "table",
+                "type": "table",
+                "workflows": [],
+                "updated_at": "2026-10-28T09:00:00+00:00",
                 "applies_to": "all_workflows",
                 "workflows_can_change": False,
                 "columns": ["item", "price"],
@@ -248,9 +247,15 @@ class Handler(BaseHTTPRequestHandler):
         if self._more(state, method, parts, query, raw):
             return None
         if method == "GET" and parts == ["workflows"]:
-            return self._reply(
-                200, {"workflows": [_shown(w) for w in state.workflows.values()]}
+            listed = sorted(
+                (
+                    w
+                    for w in state.workflows.values()
+                    if query.get("search", "").lower() in w["name"].lower()
+                ),
+                key=lambda w: w["name"],
             )
+            return self._paged([_shown(w) for w in listed], query, "workflows")
         if method == "POST" and parts == ["workflows", "validate"]:
             if self._may_write(state):
                 self._reply(*self._validate(raw))
@@ -269,36 +274,20 @@ class Handler(BaseHTTPRequestHandler):
                     state, raw, lambda: self._change(state, method, parts[1], raw)
                 )
             return None
+        if parts[:1] == ["workflows"] and len(parts) == 2 and method == "DELETE":
+            return self._idempotent(
+                state, raw, lambda: self._delete_workflow(state, parts[1])
+            )
         if parts[:1] == ["workflows"] and len(parts) == 2:
             workflow = state.workflows.get(parts[1])
             if workflow is None:
                 return self._error(404, "Workflow not found")
-            if method == "GET":
-                return self._reply(200, _shown(workflow, program=True))
-            del state.workflows[parts[1]]
-            self._withdraw(
-                state, because="The workflow was deleted.", workflow_id=parts[1]
-            )
-            _to_trash(state, "workflow", workflow)
-            return self._reply(
-                200,
-                {
-                    "id": workflow["id"],
-                    "name": workflow["name"],
-                    "deleted": True,
-                    "in_trash": True,
-                    "restorable_until": _RESTORABLE_UNTIL,
-                },
-            )
-        if (
-            method == "POST"
-            and parts[:1] == ["workflows"]
-            and parts[2:] == ["run-async"]
-        ):
+            return self._reply(200, _shown(workflow, program=True))
+        if method == "POST" and parts[:1] == ["workflows"] and parts[2:] == ["run"]:
             return self._idempotent(
                 state, raw, lambda: self._start_run(state, parts[1], raw)
             )
-        if method == "GET" and parts == ["executions"]:
+        if method == "GET" and parts == ["runs"]:
             runs = state.runs
             if "workflow_id" in query:
                 runs = [r for r in runs if r["workflow_id"] == query["workflow_id"]]
@@ -306,33 +295,15 @@ class Handler(BaseHTTPRequestHandler):
                 runs = self._filtered(runs, query, self.query_lists)
             except ValueError as exc:
                 return self._error(400, str(exc))
-            if "after" in query:
-                ids = [r["execution_id"] for r in runs]
-                runs = runs[ids.index(query["after"]) + 1 :]
-            limit = min(int(query.get("limit", 20)), 100)
-            return self._reply(
-                200, {"executions": [self._listed(r) for r in runs[:limit]]}
+            return self._paged([self._listed(r) for r in runs], query, "runs")
+        if parts[:1] == ["runs"] and len(parts) == 2 and method == "DELETE":
+            return self._idempotent(
+                state, raw, lambda: self._delete_run(state, parts[1])
             )
-        if parts[:1] == ["executions"] and len(parts) >= 2:
-            run = next((r for r in state.runs if r["execution_id"] == parts[1]), None)
+        if parts[:1] == ["runs"] and len(parts) >= 2:
+            run = next((r for r in state.runs if r["id"] == parts[1]), None)
             if run is None:
-                return self._error(404, "Execution not found")
-            if method == "DELETE" and len(parts) == 2:
-                if run["status"] not in ("success", "failed", "stopped"):
-                    return self._error(
-                        409,
-                        "Stop this run before deleting it.",
-                        error_code="run_not_finished",
-                    )
-                state.runs.remove(run)
-                return self._reply(
-                    200,
-                    {
-                        "execution_id": run["execution_id"],
-                        "deleted": True,
-                        "started_runs_deleted": 0,
-                    },
-                )
+                return self._error(404, "Run not found")
             if method == "POST" and parts[2:] == ["retry"]:
                 return self._idempotent(
                     state, raw, lambda: self._retry(state, run, raw)
@@ -352,25 +323,16 @@ class Handler(BaseHTTPRequestHandler):
                 if wanted == "all"
                 or (a["status"] == "pending") == (wanted == "pending")
             ]
-            if state.filters_approvals and "execution_id" in query:
-                items = [a for a in items if a["execution_id"] == query["execution_id"]]
-            if state.filters_approvals and "workflow_id" in query:
+            if "run_id" in query:
+                items = [a for a in items if a.get("run_id") == query["run_id"]]
+            if "workflow_id" in query:
                 # Its family id, or any version's.
                 family = query["workflow_id"].removeprefix("v")
                 items = [a for a in items if a["workflow_id"] == family]
-            limit = int(query.get("limit", 20))
-            if "before" in query:
-                ids = [a["id"] for a in items]
-                items = items[ids.index(query["before"]) + 1 :]
-            read = items[:limit]
-            return self._reply(
-                200,
-                {
-                    "approvals": [a for a in read if self._reachable(state, a)],
-                    # The last one read, reported or not, so paging goes on
-                    # past a page that was all left out.
-                    "next_before": read[-1]["id"] if len(read) == limit else None,
-                },
+            # Those the key's member can't see are left out after a page is
+            # read, and the cursor still says where the next one starts.
+            return self._paged(
+                items, query, "approvals", keep=lambda a: self._reachable(state, a)
             )
         if method == "GET" and parts[:1] == ["approvals"] and len(parts) == 2:
             approval = self._approval(state, parts[1])
@@ -398,6 +360,59 @@ class Handler(BaseHTTPRequestHandler):
         """The endpoints served by Lodol's AI tools, and connections: True
         when it answered."""
         return more_routes(self, state, method, parts, query, raw)
+
+    def _delete_workflow(self, state: StandIn, workflow_id: str) -> tuple[int, Any]:
+        workflow = state.workflows.pop(workflow_id, None)
+        if workflow is None:
+            return 404, {"error": "Workflow not found"}
+        self._withdraw(
+            state, because="The workflow was deleted.", workflow_id=workflow_id
+        )
+        _to_trash(state, "workflow", workflow)
+        return 200, {
+            "id": workflow["id"],
+            "deleted": True,
+            "restorable_until": _RESTORABLE_UNTIL,
+        }
+
+    @staticmethod
+    def _delete_run(state: StandIn, run_id: str) -> tuple[int, Any]:
+        run = next((r for r in state.runs if r["id"] == run_id), None)
+        if run is None:
+            return 404, {"error": "Run not found"}
+        if run["status"] not in ("success", "failed", "stopped"):
+            return 409, {
+                "error": "Stop this run before deleting it.",
+                "error_code": "run_not_finished",
+            }
+        state.runs.remove(run)
+        return 200, {"id": run["id"], "deleted": True, "restorable_until": None}
+
+    def _paged(
+        self,
+        items: list[Any],
+        query: dict[str, str],
+        key: str,
+        keep: Callable[[Any], bool] | None = None,
+    ) -> None:
+        """A page of a list, as every list answers: by ``limit`` and
+        ``cursor``, with the ``next_cursor``."""
+        try:
+            limit = int(query.get("limit", 50))
+            start = int(query.get("cursor", 0))
+        except ValueError:
+            return self._error(400, "cursor isn't one this list gave.")
+        if not 1 <= limit <= 100:
+            return self._error(400, "limit must be from 1 to 100.")
+        read = items[start : start + limit]
+        more = start + limit < len(items)
+        return self._reply(
+            200,
+            {
+                key: [item for item in read if keep is None or keep(item)],
+                "next_cursor": str(start + limit) if more else None,
+            },
+        )
 
     def _idempotent(
         self, state: StandIn, raw: bytes, handler: Callable[[], tuple[int, Any]]
@@ -466,7 +481,7 @@ class Handler(BaseHTTPRequestHandler):
             }
         run = self._new_run(state, workflow_id, workflow["name"], inputs)
         started: dict[str, Any] = {
-            "execution_id": run["execution_id"],
+            "id": run["id"],
             "workflow_id": workflow_id,
             "version_id": run["version_id"],
             "workflow_name": workflow["name"],
@@ -498,7 +513,7 @@ class Handler(BaseHTTPRequestHandler):
         if listening:
             workflow["on"] = True  # Running it turns it on.
         run: dict[str, Any] = {
-            "execution_id": run_id,
+            "id": run_id,
             "workflow_id": workflow_id,
             "version_id": workflow.get("version_id", "v" + workflow_id),
             "workflow_name": workflow_name,
@@ -598,8 +613,7 @@ class Handler(BaseHTTPRequestHandler):
             "id": workflow_id,
             "name": name,
             "description": description,
-            "publish_state": "published",
-            "created_by": "u1",
+            "created_by": {"id": "u1", "name": "Ada Lovelace"},
             "created_at": "2026-10-27T12:00:00+00:00",
             "updated_at": "2026-10-27T12:00:00+00:00",
             "last_run_at": None,
@@ -697,7 +711,7 @@ class Handler(BaseHTTPRequestHandler):
         self._withdraw(
             state,
             because="The run was stopped before anyone answered.",
-            execution_id=run["execution_id"],
+            run_id=run["id"],
         )
         # The whole run, as reading it gives it.
         body = self._detail(run)
@@ -729,24 +743,10 @@ class Handler(BaseHTTPRequestHandler):
             run["workflow_id"],
             run["workflow_name"],
             run["inputs"],
-            retry_of=run["execution_id"],
+            retry_of=run["id"],
         )
-        return 202, {
-            "execution_id": retry["execution_id"],
-            "retry_of": run["execution_id"],
-            "workflow_id": retry["workflow_id"],
-            "version_id": retry["version_id"],
-            "workflow_name": retry["workflow_name"],
-            "from": mode,
-            "version": "latest",
-            "url": _run_url(retry),
-            "failed_step": (
-                {"error_type": "step_failed", "retryable": True}
-                if run["kept_where_it_failed"]
-                else None
-            ),
-            "status": "queued",
-        }
+        # The new run, as reading it gives it.
+        return 202, self._detail(retry)
 
     @staticmethod
     def _retry_options(run: dict[str, Any]) -> dict[str, bool]:
@@ -760,8 +760,8 @@ class Handler(BaseHTTPRequestHandler):
     def _advance(state: StandIn, run: dict[str, Any]) -> None:
         if run["status"] in ("success", "failed", "stopped") or run["listening"]:
             return
-        state.polls[run["execution_id"]] = state.polls.get(run["execution_id"], 0) + 1
-        if state.polls[run["execution_id"]] == 1:
+        state.polls[run["id"]] = state.polls.get(run["id"], 0) + 1
+        if state.polls[run["id"]] == 1:
             run["status"], run["started_at"] = "running", "2026-10-13T09:00:01+00:00"
         elif run["asking"] is not None:
             approval = next(a for a in state.approvals if a["id"] == run["asking"])
@@ -777,10 +777,10 @@ class Handler(BaseHTTPRequestHandler):
         elif run["asks"]:
             approval = {
                 "id": f"a{state.next_approval_id}",
-                "kind": "approval",
+                "type": "approval",
                 "status": "pending",
                 "title": run["asks"].pop(0),
-                "execution_id": run["execution_id"],
+                "run_id": run["id"],
                 "workflow_id": run["workflow_id"],
                 "workflow_name": run["workflow_name"],
             }
@@ -839,7 +839,7 @@ class Handler(BaseHTTPRequestHandler):
     def _listed(run: dict[str, Any]) -> dict[str, Any]:
         # As GET /executions lists a run: no outputs, no steps.
         fields = (
-            "execution_id",
+            "id",
             "workflow_id",
             "version_id",
             "workflow_name",
@@ -856,7 +856,7 @@ class Handler(BaseHTTPRequestHandler):
         # As GET /executions/<id> gives a run: with what it handed back, and
         # how it can be retried.
         fields = (
-            "execution_id",
+            "id",
             "workflow_id",
             "version_id",
             "workflow_name",
@@ -889,7 +889,7 @@ class Handler(BaseHTTPRequestHandler):
     @staticmethod
     def _settled(approval: dict[str, Any]) -> dict[str, str]:
         # Why a request can't be answered any more, in the server's words.
-        asks_for_reply = approval["kind"] == "reply"
+        asks_for_reply = approval["type"] == "reply"
         nobody = "Nobody replied to" if asks_for_reply else "Nobody decided"
         if approval["status"] == "cancelled":
             withdrawn = [
@@ -939,7 +939,7 @@ class Handler(BaseHTTPRequestHandler):
         data = json.loads(raw)
         if approval["status"] != "pending":
             return 409, self._settled(approval)
-        if approval["kind"] == "reply":
+        if approval["type"] == "reply":
             approval["status"] = "replied"
             approval["decision"] = {
                 "decision": "replied",
@@ -1004,16 +1004,17 @@ def _shown(workflow: dict[str, Any], *, program: bool = False) -> dict[str, Any]
         "id": workflow["id"],
         "name": workflow["name"],
         "description": workflow.get("description", ""),
+        "url": _workflow_url(workflow["id"]),
+        "folder_id": workflow.get("folder_id"),
+        "draft": workflow.get("draft", False),
         "created_by": workflow.get("created_by"),
         "created_at": workflow.get("created_at"),
         "updated_at": workflow.get("updated_at"),
         "last_run_at": workflow.get("last_run_at"),
-        "publish_state": workflow.get("publish_state", "published"),
         "starts_from_trigger": bool(workflow.get("starts_from_trigger")),
         "on": (
             bool(workflow.get("on")) if workflow.get("starts_from_trigger") else None
         ),
-        "url": _workflow_url(workflow["id"]),
         "inputs": workflow["inputs"],
         "outputs": workflow["outputs"],
     }
@@ -1282,12 +1283,13 @@ def address(server: Server) -> str:
 
 
 # ── The endpoints served by Lodol's AI tools, and connections ───────────
-# Answered in the shapes the live server answers in (see the probes these
-# were copied from): ids under ``workflow_id``, ``value_id`` and
-# ``folder_id``, pages by offset with ``next_offset``.
+# Answered in the API's shapes: ids are ``id``, a field naming another thing
+# ``<thing>_id``, people ``{"id", "name"}``, lists ``limit`` and ``cursor``
+# with ``next_cursor``, and an action answers with the thing as it now is.
 
 _RESTORABLE_UNTIL = "2026-11-27T09:00:00+00:00"
 _APP = "https://app.lodol.com"
+_ADA = {"id": "u1", "name": "Ada Lovelace"}
 
 
 def _workflow_url(workflow_id: str) -> str:
@@ -1295,7 +1297,7 @@ def _workflow_url(workflow_id: str) -> str:
 
 
 def _run_url(run: dict[str, Any]) -> str:
-    return f"{_APP}/runs/{run['workflow_id']}?executionId={run['execution_id']}"
+    return f"{_APP}/runs/{run['workflow_id']}?executionId={run['id']}"
 
 
 def _folder_url(folder_id: str) -> str:
@@ -1308,18 +1310,25 @@ def _new_id(state: StandIn, prefix: str) -> str:
     return ident
 
 
+def _deleted(thing_id: str, restorable: bool) -> dict[str, Any]:
+    return {
+        "id": thing_id,
+        "deleted": True,
+        "restorable_until": _RESTORABLE_UNTIL if restorable else None,
+    }
+
+
 def _to_trash(state: StandIn, kind: str, thing: dict[str, Any]) -> None:
     state.trash.insert(
         0,
         {
             "type": kind,
-            f"{kind}_id": thing.get("id") or thing.get("folder_id"),
+            "id": thing["id"],
             "name": thing["name"],
             "deleted_at": "2026-10-28T09:00:00+00:00",
-            "deleted_by": "Ada Lovelace",
-            "deleted_for_good_at": _RESTORABLE_UNTIL,
-            "goes_back_to": "the top level",
-            "restore_with": f"POST /api/v1/{kind}s/<{kind}_id>/restore",
+            "deleted_by": _ADA,
+            "restorable_until": _RESTORABLE_UNTIL,
+            "restores_to": "the top level",
             "thing": thing,
         },
     )
@@ -1350,32 +1359,34 @@ _APPS: dict[str, dict[str, Any]] = {
 _ACTIONS: dict[str, dict[str, Any]] = {
     "stripe_create_coupon": {
         "id": "stripe_create_coupon",
-        "application": "Stripe",
-        "app": "stripe",
-        "method": "POST",
-        "path": "/actions/library/stripe/create-coupon",
+        "app_id": "stripe",
+        "app_name": "Stripe",
         "description": "Make a Stripe coupon.",
+        "path": "/actions/library/stripe/create-coupon",
         "parameters": [
             {"name": "percent_off", "type": "number", "required": False},
             {"name": "duration", "type": "string", "required": False},
         ],
+        "returns": {"type": "object", "properties": {"id": {"type": "string"}}},
     },
     "gmail_send_email": {
         "id": "gmail_send_email",
-        "application": "Gmail",
-        "app": "gmail",
-        "method": "POST",
-        "path": "/actions/library/gmail/send-email",
+        "app_id": "gmail",
+        "app_name": "Gmail",
         "description": "Send an email.",
+        "path": "/actions/library/gmail/send-email",
         "parameters": [{"name": "to", "type": "string", "required": True}],
+        "returns": None,
     },
 }
 _TRIGGERS: dict[str, dict[str, Any]] = {
     "stripe_new_payment_trigger": {
         "id": "stripe_new_payment_trigger",
-        "display_name": "New payment",
+        "app_id": "stripe",
+        "app_name": "Stripe",
+        "name": "New payment",
         "description": "Runs when someone pays you in Stripe.",
-        "params": [{"name": "status", "arg_index": 0, "required": False}],
+        "parameters": [{"name": "status", "arg_index": 0, "required": False}],
         "output": {"amount": "The amount in cents."},
     }
 }
@@ -1394,35 +1405,47 @@ def _search(items: dict[str, dict[str, Any]], query: dict[str, str]) -> Any:
     return found[:limit]
 
 
-def _page(items: list[Any], query: dict[str, str], key: str) -> dict[str, Any]:
-    offset = int(query.get("offset", 0))
-    limit = int(query.get("limit", 100))
-    page: dict[str, Any] = {key: items[offset : offset + limit]}
-    page["next_offset"] = offset + limit if offset + limit < len(items) else None
-    return page
+def _summary(item: dict[str, Any], *fields: str) -> dict[str, Any]:
+    return {name: item[name] for name in fields if name in item}
 
 
-def _shown_value(value: dict[str, Any], *, rows: bool) -> dict[str, Any]:
-    shown = {k: v for k, v in value.items() if k != "rows"}
-    if value["kind"] == "table":
+def _shown_value(value: dict[str, Any], *, listed: bool = False) -> dict[str, Any]:
+    shown = {
+        k: v
+        for k, v in value.items()
+        if k not in ("rows", "value") or (k == "value" and not listed)
+    }
+    shown.setdefault("workflows", [])
+    if listed:
+        shown["updated_at"] = None
+    if value["type"] == "table":
         shown["row_count"] = len(value["rows"])
-        if rows:
-            shown["rows"] = [
-                {"index": i, "row": row} for i, row in enumerate(value["rows"])
-            ]
-    elif not rows:
-        shown["preview"] = json.dumps(shown.pop("value"))
     return shown
 
 
-def _folder(folder: dict[str, Any]) -> dict[str, Any]:
-    return {
-        "folder_id": folder["folder_id"],
+def _folder(state: StandIn, folder: dict[str, Any], *, whole: bool) -> dict[str, Any]:
+    subfolders = [
+        f for f in state.folders.values() if f.get("parent_folder_id") == folder["id"]
+    ]
+    workflows = [
+        w for w in state.workflows.values() if w.get("folder_id") == folder["id"]
+    ]
+    shown: dict[str, Any] = {
+        "id": folder["id"],
         "name": folder["name"],
         "path": folder["name"],
         "parent_folder_id": folder.get("parent_folder_id"),
-        "url": _folder_url(folder["folder_id"]),
+        "url": _folder_url(folder["id"]),
+        "workflow_count": len(workflows),
+        "folder_count": len(subfolders),
     }
+    if whole:
+        shown["folders"] = [{"id": f["id"], "name": f["name"]} for f in subfolders]
+        shown["workflows"] = [
+            {"id": w["id"], "name": w["name"], "url": _workflow_url(w["id"])}
+            for w in workflows
+        ]
+    return shown
 
 
 def more_routes(  # pylint: disable=too-many-return-statements
@@ -1441,6 +1464,10 @@ def more_routes(  # pylint: disable=too-many-return-statements
         handler._idempotent(state, raw, work)
         return True
 
+    def paged(items: list[Any], key: str) -> bool:
+        handler._paged(items, query, key)
+        return True
+
     def body() -> dict[str, Any]:
         data = json.loads(raw) if raw.strip() else {}
         return data if isinstance(data, dict) else {}
@@ -1451,11 +1478,7 @@ def more_routes(  # pylint: disable=too-many-return-statements
             200,
             {
                 "workspace": {"id": "5f0a", "name": "Acme", "handle": "acme"},
-                "member": {
-                    "id": "u1",
-                    "name": "Ada Lovelace",
-                    "email": "ada@acme.test",
-                },
+                "member": {**_ADA, "email": "ada@acme.test"},
                 "key": {
                     "name": "Reports",
                     "prefix": "sk_live_e2e",
@@ -1470,17 +1493,15 @@ def more_routes(  # pylint: disable=too-many-return-statements
             {
                 "runs": {
                     "used": len(state.runs),
-                    "included_each_month": 1000,
-                    "left": 1000 - len(state.runs),
+                    "limit": 1000,
+                    "remaining": 1000 - len(state.runs),
                     "resets_at": "2026-11-01T00:00:00+00:00",
                 }
             },
         )
     # ── workflows ──
-    if head == ["workflows"] and len(parts) >= 3 and parts[2] != "run-async":
-        return _workflow_routes(
-            handler, state, method, parts, query, answer, write, body
-        )
+    if head == ["workflows"] and len(parts) >= 3 and parts[2] != "run":
+        return _workflow_routes(state, method, parts, query, answer, write, body, paged)
     # ── connections ──
     if head == ["connections"]:
         if "connections:read" not in state.scopes:
@@ -1489,10 +1510,11 @@ def more_routes(  # pylint: disable=too-many-return-statements
             )
             return True
         if method == "GET" and len(parts) == 1:
-            found = [
-                c for c in state.connections if c["app"] == query.get("app", c["app"])
-            ]
-            return answer(200, {"connections": found})
+            wanted = query.get("app_id")
+            return paged(
+                [c for c in state.connections if wanted in (None, c["app_id"])],
+                "connections",
+            )
         conn = next(
             (c for c in state.connections if len(parts) > 1 and c["id"] == parts[1]),
             None,
@@ -1510,30 +1532,26 @@ def more_routes(  # pylint: disable=too-many-return-statements
                 "tested_at": "2026-10-28T09:00:00+00:00",
             }
             return answer(200, conn)
-        if method == "DELETE":
 
-            def remove() -> tuple[int, Any]:
-                state.connections.remove(conn)
-                return 200, {"id": conn["id"], "app": conn["app"], "removed": True}
+        def remove() -> tuple[int, Any]:
+            state.connections.remove(conn)
+            return 200, _deleted(conn["id"], restorable=False)
 
-            return write(remove)
+        return write(remove)
     # ── the catalog ──
     if head == ["apps"]:
         if len(parts) == 1:
             found = _search(_APPS, query)
             if found is None:
-                return answer(400, {"error": '"query" is needed.'})
+                return answer(400, {"error": '"search" is needed: what to look for.'})
             return answer(
                 200,
                 {
                     "apps": [
                         {
-                            "id": a["id"],
-                            "display_name": a["name"],
-                            "description": a["description"],
-                            "categories": a["categories"],
+                            **_summary(a, "id", "name", "description", "categories"),
                             "connected": any(
-                                c["app"] == a["id"] for c in state.connections
+                                c["app_id"] == a["id"] for c in state.connections
                             ),
                         }
                         for a in found
@@ -1543,66 +1561,77 @@ def more_routes(  # pylint: disable=too-many-return-statements
         app = _APPS.get(parts[1])
         if app is None:
             return answer(404, {"error": f"There's no app '{parts[1]}'."})
+        if parts[2:] == ["triggers"]:
+            return paged(
+                [
+                    _summary(t, "id", "app_id", "app_name", "name", "description")
+                    for t in _TRIGGERS.values()
+                    if t["app_id"] == app["id"]
+                ],
+                "triggers",
+            )
         if parts[2:] == ["actions"]:
-            return answer(
-                200,
-                {
-                    "app": app["id"],
-                    "display_name": app["name"],
-                    "actions": [
-                        {
-                            "id": a["id"],
-                            "description": a["description"],
-                            "parameters": [p["name"] for p in a["parameters"]],
-                        }
-                        for a in _ACTIONS.values()
-                        if a["app"] == app["id"]
-                    ],
-                },
+            return paged(
+                [
+                    {
+                        **_summary(a, "id", "app_id", "app_name", "description"),
+                        "connected": False,
+                    }
+                    for a in _ACTIONS.values()
+                    if a["app_id"] == app["id"]
+                ],
+                "actions",
             )
         return answer(200, {k: v for k, v in app.items() if k != "categories"})
-    for name, items in (("actions", _ACTIONS), ("triggers", _TRIGGERS)):
+    for name, items, fields in (
+        ("actions", _ACTIONS, ("id", "app_id", "app_name", "description")),
+        ("triggers", _TRIGGERS, ("id", "app_id", "app_name", "name", "description")),
+    ):
         if head == [name]:
             if len(parts) == 1:
                 found = _search(items, query)
                 if found is None:
-                    return answer(400, {"error": '"query" is needed.'})
-                return answer(200, {name: found})
+                    return answer(
+                        400, {"error": '"search" is needed: what to look for.'}
+                    )
+                return answer(200, {name: [_summary(i, *fields) for i in found]})
             item = items.get(parts[1])
             if item is None:
                 close = ", ".join(sorted(items)[:3])
                 return answer(
                     404,
                     {
-                        "error": f"No {name[:-1]} with id '{parts[1]}'. Did you mean {close}?"
+                        "error": f"No {name[:-1]} with id '{parts[1]}'. "
+                        f"Did you mean {close}?"
                     },
                 )
             return answer(200, item)
     # ── values ──
     if head == ["values"]:
-        return _value_routes(handler, state, method, parts, query, answer, write, body)
+        return _value_routes(handler, state, method, parts, answer, write, body, paged)
     # ── folders and the Trash ──
     if head == ["folders"]:
-        return _folder_routes(state, method, parts, query, answer, write, body)
+        return _folder_routes(state, method, parts, query, answer, write, body, paged)
     if parts == ["trash"]:
-        trashed = [
-            {k: v for k, v in item.items() if k != "thing"}
-            for item in state.trash
-            if item["type"] == query.get("kind", item["type"])
-            and query.get("query", "").lower() in item["name"].lower()
-        ]
-        limit = int(query.get("limit", 50))
-        return answer(200, {"items": trashed[:limit], "has_more": len(trashed) > limit})
+        return paged(
+            [
+                {k: v for k, v in item.items() if k != "thing"}
+                for item in state.trash
+                if item["type"] == query.get("type", item["type"])
+                and query.get("search", "").lower() in item["name"].lower()
+            ],
+            "items",
+        )
     return False
 
 
 def _connect(state: StandIn, data: dict[str, Any]) -> tuple[int, Any]:
-    unknown = sorted(set(data) - {"app", "credentials", "name", "sharing"})
+    unknown = sorted(set(data) - {"app_id", "credentials", "name", "sharing"})
     if unknown:
         return 400, {"error": f"Unknown field: {', '.join(unknown)}."}
-    app = _APPS.get(str(data.get("app")))
+    app = _APPS.get(str(data.get("app_id")))
     if app is None:
-        return 404, {"error": f"There's no app '{data.get('app')}'."}
+        return 404, {"error": f"There's no app '{data.get('app_id')}'."}
     if app["connects"] == "by_signing_in":
         return 400, {
             "error": f"{app['name']} connects by signing in, which takes a browser. "
@@ -1621,13 +1650,13 @@ def _connect(state: StandIn, data: dict[str, Any]) -> tuple[int, Any]:
         }
     conn = {
         "id": _new_id(state, "c"),
-        "app": app["id"],
+        "app_id": app["id"],
         "app_name": app["name"],
         "name": data.get("name") or app["name"],
         "status": "connected",
         "sharing": data.get("sharing") or "personal",
         "in_use": True,
-        "connected_by_you": True,
+        "connected_by": _ADA,
         "last_test": None,
         "expires_at": None,
         "created_at": "2026-10-28T09:00:00+00:00",
@@ -1637,8 +1666,15 @@ def _connect(state: StandIn, data: dict[str, Any]) -> tuple[int, Any]:
     return 201, conn
 
 
+def _version_ids(workflow: dict[str, Any]) -> list[str]:
+    """Its versions' ids, the first first."""
+    return [
+        f"v{workflow['id']}" + (f".{n}" if n > 1 else "")
+        for n in range(1, workflow.get("versions", 1) + 1)
+    ]
+
+
 def _workflow_routes(  # pylint: disable=too-many-return-statements
-    handler: Handler,
     state: StandIn,
     method: str,
     parts: list[str],
@@ -1646,13 +1682,19 @@ def _workflow_routes(  # pylint: disable=too-many-return-statements
     answer: Callable[[int, Any], bool],
     write: Callable[[Callable[[], tuple[int, Any]]], bool],
     body: Callable[[], dict[str, Any]],
+    paged: Callable[[list[Any], str], bool],
 ) -> bool:
     workflow_id, action = parts[1], parts[2:]
     if method == "POST" and action == ["restore"]:
 
         def restore() -> tuple[int, Any]:
             item = next(
-                (t for t in state.trash if t.get("workflow_id") == workflow_id), None
+                (
+                    t
+                    for t in state.trash
+                    if t["type"] == "workflow" and t["id"] == workflow_id
+                ),
+                None,
             )
             if item is None:
                 return 404, {
@@ -1661,62 +1703,27 @@ def _workflow_routes(  # pylint: disable=too-many-return-statements
                 }
             state.trash.remove(item)
             state.workflows[workflow_id] = item["thing"]
-            return 200, {
-                "workflow_id": workflow_id,
-                "name": item["name"],
-                "url": _workflow_url(workflow_id),
-                "restored": True,
-                "versions_restored": item["thing"].get("versions", 1),
-                "trigger_on": False,
-            }
+            return 200, _shown(item["thing"], program=True)
 
         return write(restore)
     workflow = state.workflows.get(workflow_id)
     if workflow is None:
         return answer(404, {"error": "Workflow not found"})
     name = workflow["name"]
-    about = {
-        "workflow_id": workflow_id,
-        "name": name,
-        "url": _workflow_url(workflow_id),
-    }
     starts_itself = bool(workflow.get("starts_from_trigger"))
-    if method == "POST" and action == ["turn-off"]:
-        if not starts_itself:
-            return answer(
-                400,
-                {
-                    "error": f"'{name}' runs when someone starts it, so it has no on "
-                    "or off.",
-                    "error_code": "workflow_not_runnable",
-                },
-            )
+    not_runnable = {
+        "error": f"'{name}' runs when someone starts it, so it has no on or off.",
+        "error_code": "workflow_not_runnable",
+    }
+    if method == "POST" and action in (["turn-on"], ["turn-off"]):
 
-        def turn_off() -> tuple[int, Any]:
-            was_on = bool(workflow.get("on"))
-            workflow["on"] = False
-            return 200, {
-                "id": workflow_id,
-                "name": name,
-                "url": about["url"],
-                "on": False,
-                "was_on": was_on,
-            }
-
-        return write(turn_off)
-    if method == "POST" and action == ["turn-on"]:
-
-        def turn_on() -> tuple[int, Any]:
+        def switch() -> tuple[int, Any]:
             if not starts_itself:
-                return 400, {
-                    "error": f"'{name}' runs when someone starts it, so it has no "
-                    "on or off and there is nothing to turn on.",
-                    "error_code": "workflow_not_runnable",
-                }
-            workflow["on"] = True
-            return 200, {**about, "on": True, "starts": {"type": "app_trigger"}}
+                return 400, not_runnable
+            workflow["on"] = action == ["turn-on"]
+            return 200, _shown(workflow, program=True)
 
-        return write(turn_on)
+        return write(switch)
     if method == "POST" and action == ["duplicate"]:
 
         def duplicate() -> tuple[int, Any]:
@@ -1729,60 +1736,48 @@ def _workflow_routes(  # pylint: disable=too-many-return-statements
                 "versions": 1,
             }
             state.workflows[copy_id] = copied
-            return 201, {
-                "workflow_id": copy_id,
-                "name": copied["name"],
-                "url": _workflow_url(copy_id),
-                "folder_id": workflow.get("folder_id"),
-                "copied_from": {"workflow_id": workflow_id, "name": name},
-                "apps_to_connect": [],
-                "created": True,
-            }
+            return 201, _shown(copied, program=True)
 
         return write(duplicate)
-    versions = workflow.get("versions", 1)
+    version_ids = _version_ids(workflow)
     if method == "GET" and action == ["versions"]:
-        listed = [
-            {
-                "version_id": f"v{workflow_id}" + (f".{n}" if n > 1 else ""),
-                "version": n,
-                "current": n == versions,
-                "saved_at": "2026-10-27T12:00:00+00:00",
-                "saved_by": "Ada Lovelace",
-                "workflow_name": name,
-            }
-            for n in range(versions, 0, -1)
-        ]
-        return answer(
-            200, {**about, **_page(listed, query, "versions"), "total": versions}
+        return paged(
+            [
+                {
+                    "id": version_id,
+                    "workflow_id": workflow_id,
+                    "number": number,
+                    "name": None,
+                    "workflow_name": name,
+                    "current": number == len(version_ids),
+                    "saved_at": "2026-10-27T12:00:00+00:00",
+                    "saved_by": _ADA,
+                }
+                for number, version_id in reversed(list(enumerate(version_ids, 1)))
+            ],
+            "versions",
         )
     if method == "POST" and action[:1] == ["versions"] and action[2:] == ["restore"]:
-        version_id = action[1]
-        known = {
-            f"v{workflow_id}" + (f".{n}" if n > 1 else ""): n
-            for n in range(1, versions + 1)
-        }
-        if version_id not in known:
+        if action[1] not in version_ids:
             return answer(
                 404,
-                {"error": f"Workflow '{name}' has no version with id '{version_id}'."},
+                {"error": f"Workflow '{name}' has no version with id '{action[1]}'."},
             )
-        if known[version_id] == versions:
+        if action[1] == version_ids[-1]:
             return answer(
                 400,
                 {
-                    "error": f"That is the version '{name}' is at now, so nothing changed."
+                    "error": f"That is the version '{name}' is at now, so nothing "
+                    "changed."
                 },
             )
 
         def restore_version() -> tuple[int, Any]:
-            workflow["versions"] = versions + 1
+            workflow["versions"] = len(version_ids) + 1
+            _set_program(workflow, workflow.get("program") or _EMPTY_PROGRAM)
             return 200, {
-                **about,
-                "version_id": f"v{workflow_id}.{versions + 1}",
-                "version": versions + 1,
-                "restored_from_version": known[version_id],
-                "on": bool(workflow.get("on")),
+                **_shown(workflow, program=True),
+                "version_id": _version_id(workflow),
             }
 
         return write(restore_version)
@@ -1791,27 +1786,17 @@ def _workflow_routes(  # pylint: disable=too-many-return-statements
             return answer(
                 400,
                 {
-                    "error": f"'{name}' doesn't run on a schedule: it runs when someone starts it."
+                    "error": f"'{name}' doesn't run on a schedule: it runs when "
+                    "someone starts it."
                 },
             )
         count = int(query.get("count", 3))
         return answer(
             200,
             {
-                **about,
-                "on": bool(workflow.get("on")),
-                "schedules": [
-                    {
-                        "repeats": "every 1 hours",
-                        "timezone": "UTC",
-                        "runs": [
-                            {
-                                "at": f"2026-10-28T{10 + n:02d}:00:00+00:00",
-                                "when": "...",
-                            }
-                            for n in range(count)
-                        ],
-                    }
+                "workflow_id": workflow_id,
+                "next_runs": [
+                    f"2026-10-28T{10 + n:02d}:00:00+00:00" for n in range(count)
                 ],
             },
         )
@@ -1827,12 +1812,9 @@ def _workflow_routes(  # pylint: disable=too-many-return-statements
 
         def shown() -> dict[str, Any]:
             return {
-                **about,
+                "workflow_id": workflow_id,
                 **settings,
-                "also_tell": [
-                    {"name": e.split("@")[0], "email": e} for e in settings["also_tell"]
-                ],
-                "can_change": True,
+                "turned_off_for_failing": None,
             }
 
         if method == "GET":
@@ -1849,7 +1831,6 @@ def _workflow_routes(  # pylint: disable=too-many-return-statements
             return 200, shown()
 
         return write(change)
-    del handler
     return False
 
 
@@ -1858,30 +1839,28 @@ def _value_routes(  # pylint: disable=too-many-return-statements
     state: StandIn,
     method: str,
     parts: list[str],
-    query: dict[str, str],
     answer: Callable[[int, Any], bool],
     write: Callable[[Callable[[], tuple[int, Any]]], bool],
     body: Callable[[], dict[str, Any]],
+    paged: Callable[[list[Any], str], bool],
 ) -> bool:
     if "values:read" not in state.scopes:
         handler._error(
             403, "API key lacks required scope(s)", error_code="missing_scope"
         )
         return True
+    query = {k: v[0] for k, v in handler.query_lists.items()}
     if len(parts) == 1:
         if method == "GET":
             found = sorted(
                 (
                     v
                     for v in state.values.values()
-                    if query.get("query", "") in v["name"]
+                    if query.get("search", "") in v["name"]
                 ),
                 key=lambda v: v["name"],
             )
-            return answer(
-                200,
-                _page([_shown_value(v, rows=False) for v in found], query, "values"),
-            )
+            return paged([_shown_value(v, listed=True) for v in found], "values")
 
         def create() -> tuple[int, Any]:
             data = body()
@@ -1889,42 +1868,45 @@ def _value_routes(  # pylint: disable=too-many-return-statements
                 return 400, {"error": f"There's already a Value named {data['name']}."}
             value_id = _new_id(state, "6a")
             value: dict[str, Any] = {
-                "value_id": value_id,
+                "id": value_id,
                 "name": data["name"],
                 "applies_to": data["applies_to"],
+                "workflows": [
+                    {"id": w, "name": w} for w in data.get("workflow_ids") or []
+                ],
                 "workflows_can_change": data.get("workflows_can_change", False),
+                "updated_at": "2026-10-28T09:00:00+00:00",
             }
-            if data.get("workflow_ids"):
-                value["workflows"] = [
-                    {"workflow_id": w, "name": w} for w in data["workflow_ids"]
-                ]
             if "columns" in data:
-                value.update(kind="table", columns=data["columns"], rows=[])
+                value.update(type="table", columns=data["columns"], rows=[])
             else:
                 kind = type(data["value"]).__name__
                 value.update(
-                    kind={"str": "text", "int": "number"}.get(kind, kind),
+                    type={"str": "text", "int": "number"}.get(kind, kind),
                     value=data["value"],
                 )
             state.values[value_id] = value
-            return 201, _shown_value(
-                value, rows=False if value["kind"] == "table" else True
-            )
+            return 201, _shown_value(value)
 
         return write(create)
     value = state.values.get(parts[1])
     if value is None:
         return answer(404, {"error": f"No Value with id '{parts[1]}'."})
-    if method == "GET":
-        shown = _shown_value(value, rows=True)
-        if value["kind"] == "table":
-            first = int(query.get("row_offset", 0))
-            limit = int(query.get("row_limit", 100))
-            shown["rows"] = shown["rows"][first : first + limit]
-            if first + limit < len(value["rows"]):
-                shown["next_row_offset"] = first + limit
-        return answer(200, shown)
-    if method == "PATCH":
+    if len(parts) == 2:
+        if method == "GET":
+            return answer(200, _shown_value(value))
+        if method == "DELETE":
+            if "values:delete" not in state.scopes:
+                handler._error(
+                    403, "API key lacks required scope(s)", error_code="missing_scope"
+                )
+                return True
+
+            def delete() -> tuple[int, Any]:
+                del state.values[value["id"]]
+                return 200, _deleted(value["id"], restorable=False)
+
+            return write(delete)
 
         def update() -> tuple[int, Any]:
             data = body()
@@ -1933,29 +1915,26 @@ def _value_routes(  # pylint: disable=too-many-return-statements
             if "applies_to" in data:
                 value["applies_to"] = data["applies_to"]
                 value["workflows"] = [
-                    {"workflow_id": w, "name": w}
-                    for w in data.get("workflow_ids") or []
+                    {"id": w, "name": w} for w in data.get("workflow_ids") or []
                 ]
             if "workflows_can_change" in data:
                 value["workflows_can_change"] = data["workflows_can_change"]
-            return 200, _shown_value(value, rows=True)
+            return 200, _shown_value(value)
 
         return write(update)
     rows: Any = value.get("rows")
-    summary = {"value_id": value["value_id"], "name": value["name"]}
-    if parts[2:] == ["rows"] and method == "POST":
+    if parts[2:] == ["rows"]:
+        if method == "GET":
+            return paged(
+                [{"index": i, "data": row} for i, row in enumerate(rows)], "rows"
+            )
 
         def add() -> tuple[int, Any]:
             added = body()["rows"]
             rows.extend(added)
             for row in added:
                 value["columns"] += [c for c in row if c not in value["columns"]]
-            return 201, {
-                **summary,
-                "row_count": len(rows),
-                "columns": value["columns"],
-                "added": len(added),
-            }
+            return 201, _shown_value(value)
 
         return write(add)
     index = int(parts[3])
@@ -1970,9 +1949,9 @@ def _value_routes(  # pylint: disable=too-many-return-statements
             }
         if method == "PUT":
             rows[index] = data["row"]
-        else:
-            del rows[index]
-        return 200, {**summary, "row_count": len(rows), "columns": value["columns"]}
+            return 200, {"index": index, "data": rows[index]}
+        del rows[index]
+        return 200, {"index": index, "deleted": True, "restorable_until": None}
 
     return write(change)
 
@@ -1985,38 +1964,29 @@ def _folder_routes(  # pylint: disable=too-many-return-statements
     answer: Callable[[int, Any], bool],
     write: Callable[[Callable[[], tuple[int, Any]]], bool],
     body: Callable[[], dict[str, Any]],
+    paged: Callable[[list[Any], str], bool],
 ) -> bool:
     if parts == ["folders"] and method == "GET":
         found = sorted(
             (
                 f
                 for f in state.folders.values()
-                if query.get("query", "").lower() in f["name"].lower()
+                if query.get("search", "").lower() in f["name"].lower()
             ),
             key=lambda f: f["name"],
         )
-        listed = [
-            {
-                **_folder(f),
-                "workflows": sum(
-                    w.get("folder_id") == f["folder_id"]
-                    for w in state.workflows.values()
-                ),
-            }
-            for f in found
-        ]
-        return answer(200, {**_page(listed, query, "folders"), "total": len(listed)})
+        return paged([_folder(state, f, whole=False) for f in found], "folders")
     if parts == ["folders"] and method == "POST":
 
         def create() -> tuple[int, Any]:
             data = body()
             folder_id = _new_id(state, "f")
             state.folders[folder_id] = {
-                "folder_id": folder_id,
+                "id": folder_id,
                 "name": data["name"],
                 "parent_folder_id": data.get("parent_folder_id"),
             }
-            return 201, {**_folder(state.folders[folder_id]), "created": True}
+            return 201, _folder(state, state.folders[folder_id], whole=True)
 
         return write(create)
     if parts == ["folders", "move"]:
@@ -2035,8 +2005,7 @@ def _folder_routes(  # pylint: disable=too-many-return-statements
                 moved.append(
                     {"type": item["type"], "id": item["id"], "name": thing["name"]}
                 )
-            target = state.folders.get(data["folder_id"] or "")
-            return 200, {"moved": moved, "folder": _folder(target) if target else None}
+            return 200, {"moved": moved, "folder_id": data["folder_id"]}
 
         return write(move)
     folder_id = parts[1]
@@ -2044,15 +2013,21 @@ def _folder_routes(  # pylint: disable=too-many-return-statements
 
         def restore() -> tuple[int, Any]:
             item = next(
-                (t for t in state.trash if t.get("folder_id") == folder_id), None
+                (
+                    t
+                    for t in state.trash
+                    if t["type"] == "folder" and t["id"] == folder_id
+                ),
+                None,
             )
             if item is None:
                 return 404, {
-                    "error": f"No folder with id '{folder_id}' in this workspace's Trash."
+                    "error": f"No folder with id '{folder_id}' in this workspace's "
+                    "Trash."
                 }
             state.trash.remove(item)
             state.folders[folder_id] = item["thing"]
-            return 200, {**_folder(item["thing"]), "restored": True}
+            return 200, _folder(state, item["thing"], whole=True)
 
         return write(restore)
     folder = state.folders.get(folder_id)
@@ -2061,45 +2036,18 @@ def _folder_routes(  # pylint: disable=too-many-return-statements
             404, {"error": f"No folder with id '{folder_id}' in this workspace."}
         )
     if method == "GET":
-        return answer(
-            200,
-            {
-                "folder": {**_folder(folder), "access": "edit"},
-                "subfolders": [
-                    {"folder_id": f["folder_id"], "name": f["name"]}
-                    for f in state.folders.values()
-                    if f.get("parent_folder_id") == folder_id
-                ],
-                "workflows": [
-                    {
-                        "workflow_id": w["id"],
-                        "name": w["name"],
-                        "url": _workflow_url(w["id"]),
-                    }
-                    for w in state.workflows.values()
-                    if w.get("folder_id") == folder_id
-                ],
-                "documents": [],
-                "websites": [],
-            },
-        )
+        return answer(200, _folder(state, folder, whole=True))
     if method == "PATCH":
 
         def rename() -> tuple[int, Any]:
             folder["name"] = body()["name"]
-            return 200, _folder(folder)
+            return 200, _folder(state, folder, whole=True)
 
         return write(rename)
 
     def delete() -> tuple[int, Any]:
         del state.folders[folder_id]
         _to_trash(state, "folder", folder)
-        return 200, {
-            "folder_id": folder_id,
-            "name": folder["name"],
-            "deleted": True,
-            "in_trash": True,
-            "restorable_until": _RESTORABLE_UNTIL,
-        }
+        return 200, _deleted(folder_id, restorable=True)
 
     return write(delete)

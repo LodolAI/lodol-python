@@ -17,16 +17,16 @@ from lodol._transport import (
     new_idempotency_key,
     path_id,
 )
-from lodol.models import DeletedFolder, Folder, FolderItem, TrashItem
+from lodol.models import Deleted, Folder, FolderItem, TrashItem
 from lodol.pagination import AsyncPaginator, Paginator, check_limit
-from lodol.resources._common import object_id, offset_cursor, text
+from lodol.resources._common import list_request, object_id, parse_page, text
 from lodol.resources.workflows import WorkflowRef, _workflow_id
 
 if TYPE_CHECKING:  # pragma: no cover - only for type hints
     from lodol.client import AsyncLodol, Lodol
 
 FolderRef = str | Folder | FolderItem
-DeletedFolderRef = str | DeletedFolder | TrashItem
+DeletedRef = str | Deleted | TrashItem
 # What a move moved. (Named here: in the classes, ``list`` is their method.)
 Moved = list[FolderItem]
 
@@ -56,7 +56,7 @@ class Folders:
         return Paginator(fetch_page, limit=limit, noun="folders", order="by name")
 
     def get(self, folder: FolderRef) -> Folder:
-        """A folder, with what is in it (``folder.contents``)."""
+        """A folder, with the folders and workflows in it."""
         response = self._client._send(APIRequest("GET", _path(folder)))
         return _parse_folder(response)
 
@@ -84,15 +84,15 @@ class Folders:
         response = self._client._send(_move_request(to, workflows, folders))
         return _parse_moved(response)
 
-    def delete(self, folder: FolderRef) -> DeletedFolder:
+    def delete(self, folder: FolderRef) -> Deleted:
         """Delete a folder, with everything in it, to the Trash.
         ``folders.restore`` brings it all back for 30 days
         (``deleted.restorable_until``). A retried request never deletes
         twice."""
         response = self._client._send(_delete_request(folder))
-        return DeletedFolder.from_api(expect_object(response, "DELETE /folders/{id}"))
+        return Deleted.from_api(expect_object(response, "DELETE /folders/{id}"))
 
-    def restore(self, folder: DeletedFolderRef) -> Folder:
+    def restore(self, folder: DeletedRef) -> Folder:
         """Bring a deleted folder back from the Trash, with what it held,
         where it was. Takes its id, what ``folders.delete`` returned, or its
         ``TrashItem``. One that isn't in the Trash raises
@@ -126,7 +126,7 @@ class AsyncFolders:
         return AsyncPaginator(fetch_page, limit=limit, noun="folders", order="by name")
 
     async def get(self, folder: FolderRef) -> Folder:
-        """A folder, with what is in it (``folder.contents``)."""
+        """A folder, with the folders and workflows in it."""
         response = await self._client._send(APIRequest("GET", _path(folder)))
         return _parse_folder(response)
 
@@ -154,15 +154,15 @@ class AsyncFolders:
         response = await self._client._send(_move_request(to, workflows, folders))
         return _parse_moved(response)
 
-    async def delete(self, folder: FolderRef) -> DeletedFolder:
+    async def delete(self, folder: FolderRef) -> Deleted:
         """Delete a folder, with everything in it, to the Trash.
         ``folders.restore`` brings it all back for 30 days
         (``deleted.restorable_until``). A retried request never deletes
         twice."""
         response = await self._client._send(_delete_request(folder))
-        return DeletedFolder.from_api(expect_object(response, "DELETE /folders/{id}"))
+        return Deleted.from_api(expect_object(response, "DELETE /folders/{id}"))
 
-    async def restore(self, folder: DeletedFolderRef) -> Folder:
+    async def restore(self, folder: DeletedRef) -> Folder:
         """Bring a deleted folder back from the Trash, with what it held,
         where it was. Takes its id, what ``folders.delete`` returned, or its
         ``TrashItem``. One that isn't in the Trash raises
@@ -172,8 +172,8 @@ class AsyncFolders:
 
 
 def _folder_id(folder: FolderRef) -> str:
-    if isinstance(folder, FolderItem) and folder.kind != "folder":
-        raise ValueError(f"{folder.name!r} is a {folder.kind}, not a folder")
+    if isinstance(folder, FolderItem) and folder.type != "folder":
+        raise ValueError(f"{folder.name!r} is a {folder.type}, not a folder")
     return object_id(folder, (Folder, FolderItem), "folder")
 
 
@@ -182,16 +182,12 @@ def _path(folder: FolderRef, *rest: str) -> str:
 
 
 def _list_request(query: str | None, cursor: str | None, size: int) -> APIRequest:
-    params = {"limit": str(size), "offset": cursor or "0"}
-    if query:
-        params["query"] = query
-    return APIRequest("GET", "/folders", params=params)
+    filters = {"search": query} if query else {}
+    return list_request("/folders", filters, cursor, size)
 
 
 def _parse_page(response: APIResponse) -> tuple[list[Folder], str | None]:
-    body = expect_object(response, "GET /folders")
-    items = expect_list(body.get("folders"), "GET /folders field 'folders'", response)
-    return [Folder.from_api(item) for item in items], offset_cursor(body)
+    return parse_page(response, "GET /folders", "folders", Folder.from_api)
 
 
 def _parse_folder(response: APIResponse) -> Folder:
@@ -255,13 +251,13 @@ def _delete_request(folder: FolderRef) -> APIRequest:
     )
 
 
-def _restore_request(folder: DeletedFolderRef) -> APIRequest:
-    if isinstance(folder, TrashItem) and folder.kind != "folder":
+def _restore_request(folder: DeletedRef) -> APIRequest:
+    if isinstance(folder, TrashItem) and folder.type != "folder":
         raise ValueError(
-            f"That's a {folder.kind} in the Trash, not a folder: restore it "
-            f"with lodol.{folder.kind}s.restore"
+            f"That's a {folder.type} in the Trash, not a folder: restore it "
+            f"with lodol.{folder.type}s.restore"
         )
-    folder_id = object_id(folder, (DeletedFolder, TrashItem, Folder), "folder")
+    folder_id = object_id(folder, (Deleted, TrashItem, Folder), "folder")
     return APIRequest(
         "POST",
         f"/folders/{path_id(folder_id)}/restore",

@@ -4,42 +4,41 @@ on or off, copy one, go back to an earlier version, delete one and restore it.""
 from __future__ import annotations
 
 import dataclasses
+import datetime as dt
 from typing import TYPE_CHECKING, Any, Mapping, Sequence
 
+from lodol.exceptions import APIResponseValidationError
 from lodol._transport import (
     APIRequest,
     APIResponse,
     encode_json,
-    expect_list,
     expect_object,
     idempotency_key_for,
     new_idempotency_key,
     path_id,
 )
 from lodol.models import (
-    DeletedWorkflow,
-    NextRuns,
-    RestoredWorkflow,
+    Deleted,
     Run,
     TrashItem,
     Workflow,
     WorkflowCheck,
-    WorkflowCopy,
     WorkflowSettings,
-    WorkflowSwitch,
     WorkflowVersion,
+    parse_datetime,
 )
 from lodol.pagination import AsyncPaginator, Paginator, check_limit
-from lodol.resources._common import object_id, offset_cursor, text
+from lodol.resources._common import list_request, object_id, parse_page, text
 from lodol.resources.runs import check_wait_options, warn_listening
 
 if TYPE_CHECKING:  # pragma: no cover - only for type hints
     from lodol.client import AsyncLodol, Lodol
 
-WorkflowRef = str | Workflow | WorkflowCopy | RestoredWorkflow | WorkflowSwitch
-# What stands for a workflow, beside its id.
-_WORKFLOW_MODELS = (Workflow, WorkflowCopy, RestoredWorkflow, WorkflowSwitch)
-DeletedWorkflowRef = str | DeletedWorkflow | TrashItem
+WorkflowRef = str | Workflow
+DeletedWorkflowRef = str | Deleted | TrashItem
+# When a workflow runs next. (Named here: in the classes, ``list`` is their
+# method.)
+Times = list[dt.datetime]
 VersionRef = str | WorkflowVersion
 
 
@@ -49,9 +48,24 @@ class Workflows:
     def __init__(self, client: Lodol) -> None:
         self._client = client
 
-    def list(self) -> list[Workflow]:
-        """Every workflow in the workspace."""
-        return _parse_list(self._client._send(APIRequest("GET", "/workflows")))
+    def list(
+        self, *, search: str | None = None, limit: int | None = None
+    ) -> Paginator[Workflow]:
+        """Every workflow the key's member can see, by name, or those whose
+        name matches ``search``, without their steps (``program``;
+        ``workflows.get`` has them). Loop over the
+        result; pages are fetched as you go, and ``limit`` stops
+        after that many."""
+        filters = _search_filter(search)
+        limit = check_limit(limit)
+
+        def fetch_page(
+            cursor: str | None, size: int
+        ) -> tuple[list[Workflow], str | None]:
+            request = list_request("/workflows", filters, cursor, size)
+            return _parse_list(self._client._send(request))
+
+        return Paginator(fetch_page, limit=limit, noun="workflows", order="by name")
 
     def get(self, workflow: WorkflowRef) -> Workflow:
         """A workflow as it is now, including its steps (``program``).
@@ -185,13 +199,13 @@ class Workflows:
         """
         request = _run_request(workflow, inputs, wait, timeout, idempotency_key)
         started = Run.from_api(
-            expect_object(self._client._send(request), "POST /workflows/{id}/run-async")
+            expect_object(self._client._send(request), "POST /workflows/{id}/run")
         )
         if not wait or _listening(started, workflow):
             return started
         return self._client.runs.wait(started, timeout=timeout)
 
-    def delete(self, workflow: WorkflowRef) -> DeletedWorkflow:
+    def delete(self, workflow: WorkflowRef) -> Deleted:
         """Delete a workflow and every version of it, to the Trash.
 
         Runs in progress are stopped and its trigger or schedule stops
@@ -199,20 +213,18 @@ class Workflows:
         readable. ``workflows.restore`` brings it back, with the same
         ``id``, for 30 days (``deleted.restorable_until``). Needs a key with
         the ``workflows:delete`` scope, made by a member allowed to delete
-        workflows. Never retried: if the request times out, check with
-        ``workflows.get`` before trying again.
+        workflows. A retried request never deletes it twice.
         """
         response = self._client._send(_delete_request(workflow))
-        return DeletedWorkflow.from_api(
-            expect_object(response, "DELETE /workflows/{id}")
-        )
+        return Deleted.from_api(expect_object(response, "DELETE /workflows/{id}"))
 
-    def turn_on(self, workflow: WorkflowRef) -> WorkflowSwitch:
+    def turn_on(self, workflow: WorkflowRef) -> Workflow:
         """Turn on a workflow that starts from its own trigger or schedule,
         without running it: from now on, each event it catches, or each time
         its schedule comes round, starts a run of its own.
 
-        A workflow that's already on stays on. One that runs only when
+        Returns the workflow as it now is. One that's already on stays on.
+        One that runs only when
         started has no on or off: ``BadRequestError`` with code
         ``"workflow_not_runnable"``. One that can't listen yet (an app it
         uses isn't connected, or a setting is blank) is refused with
@@ -221,80 +233,69 @@ class Workflows:
         twice.
         """
         response = self._client._send(_turn_on_request(workflow))
-        return WorkflowSwitch.from_api(
-            expect_object(response, "POST /workflows/{id}/turn-on")
-        )
+        return _parse_saved(response, "POST /workflows/{id}/turn-on")
 
-    def turn_off(self, workflow: WorkflowRef) -> WorkflowSwitch:
+    def turn_off(self, workflow: WorkflowRef) -> Workflow:
         """Turn off a workflow that starts from its own trigger or schedule:
         it stops listening, and nothing starts it until it is turned on (or
         run) again. A run it already started finishes.
 
-        ``was_on`` says whether it was on. One that runs only when started
+        Returns the workflow as it now is. One that runs only when started
         is refused with ``BadRequestError`` (code
         ``"workflow_not_runnable"``). Needs a key with the
         ``workflows:execute`` scope, made by a member allowed to run
         workflows. A retried request never turns it off twice.
         """
         response = self._client._send(_turn_off_request(workflow))
-        return WorkflowSwitch.from_api(
-            expect_object(response, "POST /workflows/{id}/turn-off")
-        )
+        return _parse_saved(response, "POST /workflows/{id}/turn-off")
 
-    def duplicate(
-        self, workflow: WorkflowRef, *, name: str | None = None
-    ) -> WorkflowCopy:
+    def duplicate(self, workflow: WorkflowRef, *, name: str | None = None) -> Workflow:
         """Copy a workflow, as a new workflow in the same folder, named
         ``name`` or the original's with "(copy)". A copy of one that starts
-        itself is off until it is turned on.
+        itself is off until it is turned on. Returns the copy, with its own
+        ``id``.
 
         Needs a key with the ``workflows:write`` scope. A retried request
         never makes two copies.
         """
         response = self._client._send(_duplicate_request(workflow, name))
-        return WorkflowCopy.from_api(
-            expect_object(response, "POST /workflows/{id}/duplicate")
-        )
+        return _parse_saved(response, "POST /workflows/{id}/duplicate")
 
-    def restore(self, workflow: DeletedWorkflowRef) -> RestoredWorkflow:
+    def restore(self, workflow: DeletedWorkflowRef) -> Workflow:
         """Bring a deleted workflow back from the Trash, with every version
         and the ``id`` it had, within 30 days of deleting it.
 
         Takes its id, what ``workflows.delete`` returned, or its
-        ``TrashItem``. One that isn't in the Trash (never deleted, already
+        ``TrashItem``, and returns the workflow. One that isn't in the Trash (never deleted, already
         restored, or deleted for good) raises ``NotFoundError``. Needs a key
         with the ``workflows:delete`` scope. A retried request never
         restores it twice.
         """
         response = self._client._send(_restore_request(workflow))
-        return RestoredWorkflow.from_api(
-            expect_object(response, "POST /workflows/{id}/restore")
-        )
+        return _parse_saved(response, "POST /workflows/{id}/restore")
 
-    def restore_version(
-        self, workflow: WorkflowRef, version: VersionRef
-    ) -> WorkflowVersion:
+    def restore_version(self, workflow: WorkflowRef, version: VersionRef) -> Workflow:
         """Make an earlier version of a workflow the current one. It is saved
         as a new version, so the one it replaces stays in the history.
 
-        Returns the new version. The version it is at now is refused with
+        Returns the workflow as it now is; ``version_id`` names the new
+        version. The version it is at now is refused with
         ``BadRequestError``, and a version it doesn't have raises
         ``NotFoundError``. A workflow that was on stays on, running the
         restored version, when it can. Needs a key with the
         ``workflows:write`` scope. A retried request never restores twice.
         """
         response = self._client._send(_restore_version_request(workflow, version))
-        return _parse_restored_version(response)
+        return _parse_saved(response, "POST /workflows/{id}/versions/{id}/restore")
 
-    def next_runs(self, workflow: WorkflowRef, *, count: int | None = None) -> NextRuns:
+    def next_runs(self, workflow: WorkflowRef, *, count: int | None = None) -> Times:
         """When a workflow that runs on a schedule runs next: its next
-        ``count`` times for each schedule it has, soonest first. One that
-        doesn't run on a schedule is refused with ``BadRequestError``.
+        ``count`` times for each schedule it has, together, soonest first.
+        One that doesn't run on a schedule is refused with
+        ``BadRequestError``.
         """
         response = self._client._send(_next_runs_request(workflow, count))
-        return NextRuns.from_api(
-            expect_object(response, "GET /workflows/{id}/next-runs")
-        )
+        return _parse_next_runs(response)
 
     def settings(self, workflow: WorkflowRef) -> WorkflowSettings:
         """Who hears when a workflow fails, and after how many failed runs
@@ -359,9 +360,26 @@ class AsyncWorkflows:
     def __init__(self, client: AsyncLodol) -> None:
         self._client = client
 
-    async def list(self) -> list[Workflow]:
-        """Every workflow in the workspace."""
-        return _parse_list(await self._client._send(APIRequest("GET", "/workflows")))
+    def list(
+        self, *, search: str | None = None, limit: int | None = None
+    ) -> AsyncPaginator[Workflow]:
+        """Every workflow the key's member can see, by name, or those whose
+        name matches ``search``, without their steps (``program``;
+        ``workflows.get`` has them). Loop over the
+        result with ``async for``; pages are fetched as you go, and ``limit`` stops
+        after that many."""
+        filters = _search_filter(search)
+        limit = check_limit(limit)
+
+        async def fetch_page(
+            cursor: str | None, size: int
+        ) -> tuple[list[Workflow], str | None]:
+            request = list_request("/workflows", filters, cursor, size)
+            return _parse_list(await self._client._send(request))
+
+        return AsyncPaginator(
+            fetch_page, limit=limit, noun="workflows", order="by name"
+        )
 
     async def get(self, workflow: WorkflowRef) -> Workflow:
         """A workflow as it is now, including its steps (``program``).
@@ -495,15 +513,13 @@ class AsyncWorkflows:
         """
         request = _run_request(workflow, inputs, wait, timeout, idempotency_key)
         started = Run.from_api(
-            expect_object(
-                await self._client._send(request), "POST /workflows/{id}/run-async"
-            )
+            expect_object(await self._client._send(request), "POST /workflows/{id}/run")
         )
         if not wait or _listening(started, workflow):
             return started
         return await self._client.runs.wait(started, timeout=timeout)
 
-    async def delete(self, workflow: WorkflowRef) -> DeletedWorkflow:
+    async def delete(self, workflow: WorkflowRef) -> Deleted:
         """Delete a workflow and every version of it, to the Trash.
 
         Runs in progress are stopped and its trigger or schedule stops
@@ -511,20 +527,18 @@ class AsyncWorkflows:
         readable. ``workflows.restore`` brings it back, with the same
         ``id``, for 30 days (``deleted.restorable_until``). Needs a key with
         the ``workflows:delete`` scope, made by a member allowed to delete
-        workflows. Never retried: if the request times out, check with
-        ``workflows.get`` before trying again.
+        workflows. A retried request never deletes it twice.
         """
         response = await self._client._send(_delete_request(workflow))
-        return DeletedWorkflow.from_api(
-            expect_object(response, "DELETE /workflows/{id}")
-        )
+        return Deleted.from_api(expect_object(response, "DELETE /workflows/{id}"))
 
-    async def turn_on(self, workflow: WorkflowRef) -> WorkflowSwitch:
+    async def turn_on(self, workflow: WorkflowRef) -> Workflow:
         """Turn on a workflow that starts from its own trigger or schedule,
         without running it: from now on, each event it catches, or each time
         its schedule comes round, starts a run of its own.
 
-        A workflow that's already on stays on. One that runs only when
+        Returns the workflow as it now is. One that's already on stays on.
+        One that runs only when
         started has no on or off: ``BadRequestError`` with code
         ``"workflow_not_runnable"``. One that can't listen yet (an app it
         uses isn't connected, or a setting is blank) is refused with
@@ -533,82 +547,75 @@ class AsyncWorkflows:
         twice.
         """
         response = await self._client._send(_turn_on_request(workflow))
-        return WorkflowSwitch.from_api(
-            expect_object(response, "POST /workflows/{id}/turn-on")
-        )
+        return _parse_saved(response, "POST /workflows/{id}/turn-on")
 
-    async def turn_off(self, workflow: WorkflowRef) -> WorkflowSwitch:
+    async def turn_off(self, workflow: WorkflowRef) -> Workflow:
         """Turn off a workflow that starts from its own trigger or schedule:
         it stops listening, and nothing starts it until it is turned on (or
         run) again. A run it already started finishes.
 
-        ``was_on`` says whether it was on. One that runs only when started
+        Returns the workflow as it now is. One that runs only when started
         is refused with ``BadRequestError`` (code
         ``"workflow_not_runnable"``). Needs a key with the
         ``workflows:execute`` scope, made by a member allowed to run
         workflows. A retried request never turns it off twice.
         """
         response = await self._client._send(_turn_off_request(workflow))
-        return WorkflowSwitch.from_api(
-            expect_object(response, "POST /workflows/{id}/turn-off")
-        )
+        return _parse_saved(response, "POST /workflows/{id}/turn-off")
 
     async def duplicate(
         self, workflow: WorkflowRef, *, name: str | None = None
-    ) -> WorkflowCopy:
+    ) -> Workflow:
         """Copy a workflow, as a new workflow in the same folder, named
         ``name`` or the original's with "(copy)". A copy of one that starts
-        itself is off until it is turned on.
+        itself is off until it is turned on. Returns the copy, with its own
+        ``id``.
 
         Needs a key with the ``workflows:write`` scope. A retried request
         never makes two copies.
         """
         response = await self._client._send(_duplicate_request(workflow, name))
-        return WorkflowCopy.from_api(
-            expect_object(response, "POST /workflows/{id}/duplicate")
-        )
+        return _parse_saved(response, "POST /workflows/{id}/duplicate")
 
-    async def restore(self, workflow: DeletedWorkflowRef) -> RestoredWorkflow:
+    async def restore(self, workflow: DeletedWorkflowRef) -> Workflow:
         """Bring a deleted workflow back from the Trash, with every version
         and the ``id`` it had, within 30 days of deleting it.
 
         Takes its id, what ``workflows.delete`` returned, or its
-        ``TrashItem``. One that isn't in the Trash (never deleted, already
+        ``TrashItem``, and returns the workflow. One that isn't in the Trash (never deleted, already
         restored, or deleted for good) raises ``NotFoundError``. Needs a key
         with the ``workflows:delete`` scope. A retried request never
         restores it twice.
         """
         response = await self._client._send(_restore_request(workflow))
-        return RestoredWorkflow.from_api(
-            expect_object(response, "POST /workflows/{id}/restore")
-        )
+        return _parse_saved(response, "POST /workflows/{id}/restore")
 
     async def restore_version(
         self, workflow: WorkflowRef, version: VersionRef
-    ) -> WorkflowVersion:
+    ) -> Workflow:
         """Make an earlier version of a workflow the current one. It is saved
         as a new version, so the one it replaces stays in the history.
 
-        Returns the new version. The version it is at now is refused with
+        Returns the workflow as it now is; ``version_id`` names the new
+        version. The version it is at now is refused with
         ``BadRequestError``, and a version it doesn't have raises
         ``NotFoundError``. A workflow that was on stays on, running the
         restored version, when it can. Needs a key with the
         ``workflows:write`` scope. A retried request never restores twice.
         """
         response = await self._client._send(_restore_version_request(workflow, version))
-        return _parse_restored_version(response)
+        return _parse_saved(response, "POST /workflows/{id}/versions/{id}/restore")
 
     async def next_runs(
         self, workflow: WorkflowRef, *, count: int | None = None
-    ) -> NextRuns:
+    ) -> Times:
         """When a workflow that runs on a schedule runs next: its next
-        ``count`` times for each schedule it has, soonest first. One that
-        doesn't run on a schedule is refused with ``BadRequestError``.
+        ``count`` times for each schedule it has, together, soonest first.
+        One that doesn't run on a schedule is refused with
+        ``BadRequestError``.
         """
         response = await self._client._send(_next_runs_request(workflow, count))
-        return NextRuns.from_api(
-            expect_object(response, "GET /workflows/{id}/next-runs")
-        )
+        return _parse_next_runs(response)
 
     async def settings(self, workflow: WorkflowRef) -> WorkflowSettings:
         """Who hears when a workflow fails, and after how many failed runs
@@ -667,12 +674,14 @@ class AsyncWorkflows:
         return AsyncPaginator(fetch_page, limit=limit, noun="versions")
 
 
-def _parse_list(response: APIResponse) -> list[Workflow]:
-    body = expect_object(response, "GET /workflows")
-    items = expect_list(
-        body.get("workflows"), "GET /workflows field 'workflows'", response
-    )
-    return [Workflow.from_api(item) for item in items]
+def _search_filter(search: str | None) -> dict[str, str | list[str]]:
+    if search is None:
+        return {}
+    return {"search": text(search, "search").strip()}
+
+
+def _parse_list(response: APIResponse) -> tuple[list[Workflow], str | None]:
+    return parse_page(response, "GET /workflows", "workflows", Workflow.from_api)
 
 
 def _get_request(workflow: WorkflowRef) -> APIRequest:
@@ -800,10 +809,13 @@ def _parse_saved(response: APIResponse, context: str) -> Workflow:
 
 
 def _delete_request(workflow: WorkflowRef) -> APIRequest:
-    # No Idempotency-Key: the API doesn't take one here, so a delete is
-    # never sent twice (a second one would say the workflow is gone).
-    workflow_id = _workflow_id(workflow)
-    return APIRequest("DELETE", f"/workflows/{path_id(workflow_id)}")
+    # Keyed, so a retry replays the first answer rather than reporting the
+    # workflow gone.
+    return APIRequest(
+        "DELETE",
+        _path(workflow),
+        idempotency_key=new_idempotency_key("workflow-delete"),
+    )
 
 
 def _run_request(
@@ -834,7 +846,7 @@ def _run_request(
         body = {"inputs": dict(inputs)}
     return APIRequest(
         "POST",
-        f"/workflows/{path_id(workflow_id)}/run-async",
+        f"/workflows/{path_id(workflow_id)}/run",
         body=body,
         idempotency_key=idempotency_key_for("workflow-run", idempotency_key),
     )
@@ -854,7 +866,7 @@ def _listening(started: Run, workflow: WorkflowRef) -> bool:
 
 
 def _workflow_id(workflow: WorkflowRef) -> str:
-    return object_id(workflow, _WORKFLOW_MODELS, "workflow")
+    return object_id(workflow, Workflow, "workflow")
 
 
 def _path(workflow: WorkflowRef, *rest: str) -> str:
@@ -888,13 +900,11 @@ def _duplicate_request(workflow: WorkflowRef, name: str | None) -> APIRequest:
 
 
 def _restore_request(workflow: DeletedWorkflowRef) -> APIRequest:
-    workflow_id = object_id(
-        workflow, (DeletedWorkflow, TrashItem, *_WORKFLOW_MODELS), "workflow"
-    )
-    if isinstance(workflow, TrashItem) and workflow.kind != "workflow":
+    workflow_id = object_id(workflow, (Deleted, TrashItem, Workflow), "workflow")
+    if isinstance(workflow, TrashItem) and workflow.type != "workflow":
         raise ValueError(
-            f"That's a {workflow.kind} in the Trash, not a workflow: restore it "
-            f"with lodol.{workflow.kind}s.restore"
+            f"That's a {workflow.type} in the Trash, not a workflow: restore it "
+            f"with lodol.{workflow.type}s.restore"
         )
     return APIRequest(
         "POST",
@@ -906,21 +916,17 @@ def _restore_request(workflow: DeletedWorkflowRef) -> APIRequest:
 def _versions_request(
     workflow_id: str, named_only: bool, cursor: str | None, size: int
 ) -> APIRequest:
-    params: dict[str, str] = {"limit": str(size), "offset": cursor or "0"}
-    if named_only:
-        params["named_only"] = "true"
-    return APIRequest(
-        "GET", f"/workflows/{path_id(workflow_id)}/versions", params=params
-    )
+    filters = {"named_only": "true"} if named_only else {}
+    path = f"/workflows/{path_id(workflow_id)}/versions"
+    return list_request(path, filters, cursor, size)
 
 
 def _parse_versions(
     response: APIResponse,
 ) -> tuple[list[WorkflowVersion], str | None]:
-    context = "GET /workflows/{id}/versions"
-    body = expect_object(response, context)
-    items = expect_list(body.get("versions"), f"{context} field 'versions'", response)
-    return [WorkflowVersion.from_api(item) for item in items], offset_cursor(body)
+    return parse_page(
+        response, "GET /workflows/{id}/versions", "versions", WorkflowVersion.from_api
+    )
 
 
 def _restore_version_request(workflow: WorkflowRef, version: VersionRef) -> APIRequest:
@@ -932,10 +938,18 @@ def _restore_version_request(workflow: WorkflowRef, version: VersionRef) -> APIR
     )
 
 
-def _parse_restored_version(response: APIResponse) -> WorkflowVersion:
-    body = expect_object(response, "POST /workflows/{id}/versions/{id}/restore")
-    # The version the restore saved, which is now the current one.
-    return dataclasses.replace(WorkflowVersion.from_api(body), current=True)
+def _parse_next_runs(response: APIResponse) -> list[dt.datetime]:
+    context = "GET /workflows/{id}/next-runs"
+    body = expect_object(response, context)
+    times = body.get("next_runs")
+    if not isinstance(times, list):
+        raise APIResponseValidationError(
+            f"{context} field 'next_runs' returned {type(times).__name__}, "
+            "expected list",
+            status_code=response.status_code,
+            body=body,
+        )
+    return [moment for moment in map(parse_datetime, times) if moment is not None]
 
 
 def _next_runs_request(workflow: WorkflowRef, count: int | None) -> APIRequest:

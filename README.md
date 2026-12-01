@@ -136,7 +136,7 @@ lodol.runs.stop(run)
 lodol.runs.delete(run)
 ```
 
-Deleting a run removes it from the history, as deleting it in Lodol does, along with the runs it started: its trigger's, or the workflows it called. It can't be undone. A run still going has to be stopped first, or deleting it raises `ConflictError` with `code` `"run_not_finished"`. It needs a key with the **Delete runs** scope, which isn't ticked by default, made by a member who's allowed to delete runs. Like a workflow delete, it's never sent twice.
+Deleting a run removes it from the history, as deleting it in Lodol does, along with the runs it started: its trigger's, or the workflows it called. It can't be undone: `delete` returns a `Deleted` whose `restorable_until` is `None`. A run still going has to be stopped first, or deleting it raises `ConflictError` with `code` `"run_not_finished"`. It needs a key with the **Delete runs** scope, which isn't ticked by default, made by a member who's allowed to delete runs. Like every delete, a retry never deletes twice.
 
 ## Answer approvals
 
@@ -162,7 +162,7 @@ To answer whatever is waiting, from any run:
 for approval in lodol.approvals.list():  # pending ones, newest first
     print(approval.title, approval.details, approval.workflow_name)
 
-    if approval.kind == "approval":
+    if approval.type == "approval":
         lodol.approvals.approve(approval, comment="Matches the purchase order")
         # or lodol.approvals.reject(approval, comment="Wrong amount")
     elif approval.buttons:
@@ -200,18 +200,18 @@ deleted = lodol.workflows.delete("665f...")
 restored = lodol.workflows.restore(deleted)  # back from the Trash
 ```
 
-`workflow.url` is where to open a workflow in Lodol.
+`workflows.list()` gives every workflow the key's member can see, by name (or those whose name matches `search=`), without its steps; loop over it and pages are fetched as you go, as with runs. `workflow.url` is where to open a workflow in Lodol, `workflow.folder_id` the folder it's in, and `workflow.created_by` who made it (a `Person`, with `id` and `name`).
 
-Deleting moves the workflow, with every version of it, to the Trash, as deleting it in Lodol does: runs in progress stop, and its trigger or schedule stops listening. Its past runs stay readable. `workflows.restore` brings it back, with the same `id`, until `deleted.restorable_until`, 30 days on; after that it's gone for good. Restoring one that isn't in the Trash raises `NotFoundError`. Both need a key with the **Delete workflows** scope, which isn't ticked by default, made by a member who's allowed to delete workflows.
+Deleting moves the workflow, with every version of it, to the Trash, as deleting it in Lodol does: runs in progress stop, and its trigger or schedule stops listening. Its past runs stay readable. `delete` returns a `Deleted`, with the workflow's `id` and `restorable_until`: `workflows.restore` brings it back, with the same `id`, until then, 30 days on, and returns it; after that it's gone for good. Restoring one that isn't in the Trash raises `NotFoundError`. Both need a key with the **Delete workflows** scope, which isn't ticked by default, made by a member who's allowed to delete workflows.
 
-A delete is never sent twice. If it times out, check with `lodol.workflows.get(...)` before trying again, since it may have happened.
+A delete is never made twice: a retried request gets back the first one's answer.
 
 ```python
 copy = lodol.workflows.duplicate("665f...", name="Monthly report for Globex")
 lodol.workflows.run(copy, inputs={"client": "Globex"})
 ```
 
-`duplicate` makes a new workflow, in the same folder, with its own `id`: named `name`, or the original's with "(copy)". A copy of a workflow that starts itself is off until it's turned on. `workflows.get(copy)` has the rest of it.
+`duplicate` makes a new workflow, in the same folder, with its own `id`: named `name`, or the original's with "(copy)", and returns it. A copy of a workflow that starts itself is off until it's turned on.
 
 ### Turn workflows on and off
 
@@ -219,24 +219,24 @@ lodol.workflows.run(copy, inputs={"client": "Globex"})
 listener = lodol.workflows.get("9b2e...")
 print(listener.starts_from_trigger, listener.on)  # True, False
 
-lodol.workflows.turn_on(listener)
-for time in lodol.workflows.next_runs(listener, count=3).times:
+listener = lodol.workflows.turn_on(listener)
+print(listener.on)  # True
+for time in lodol.workflows.next_runs(listener, count=3):
     print(time)
 
-switch = lodol.workflows.turn_off(listener)
-print(switch.was_on)  # True
+listener = lodol.workflows.turn_off(listener)
 ```
 
-`workflow.on` says whether a workflow that starts from its own trigger or schedule is on: listening, so each event it catches, or each time its schedule comes round, starts a run of its own. It's `None` for one that runs only when started. `turn_on` turns one on without running it (running it turns it on too), and is refused with `BadRequestError` saying what's missing when an app it uses isn't connected or a setting is blank. `turn_off` stops it listening; a run it already started finishes. Either raises `BadRequestError` with `code` `"workflow_not_runnable"` for a workflow that runs only when started. `next_runs` says when a scheduled workflow runs next, soonest first. Turning on and off needs the **Run workflows** scope (`workflows:execute`).
+`workflow.on` says whether a workflow that starts from its own trigger or schedule is on: listening, so each event it catches, or each time its schedule comes round, starts a run of its own. It's `None` for one that runs only when started. `turn_on` turns one on without running it (running it turns it on too), and returns the workflow as it now is, as `turn_off` does, and is refused with `BadRequestError` saying what's missing when an app it uses isn't connected or a setting is blank. `turn_off` stops it listening; a run it already started finishes. Either raises `BadRequestError` with `code` `"workflow_not_runnable"` for a workflow that runs only when started. `next_runs` says when a scheduled workflow runs next, as a list of `datetime`s, soonest first. Turning on and off needs the **Run workflows** scope (`workflows:execute`).
 
 ### Versions
 
 ```python
 for version in lodol.workflows.versions("665f...", limit=5):
-    print(version.number, version.saved_at, version.saved_by, version.current)
+    print(version.number, version.name, version.saved_at, version.current)
 ```
 
-Every save makes a version, newest first; `named_only=True` keeps those a person gave a name. `workflows.restore_version(workflow, version)` makes an earlier one current, saved as a new version, so the one it replaces stays in the history. A workflow that was on stays on, running the restored version.
+Every save makes a version, newest first, with who saved it (`saved_by`, a `Person`); `version.name` is what a person called it, if anyone did, and `named_only=True` keeps only those. `workflows.restore_version(workflow, version)` makes an earlier one current, saved as a new version, so the one it replaces stays in the history; it returns the workflow, whose `version_id` names the new version. A workflow that was on stays on, running the restored version.
 
 ### When a workflow fails
 
@@ -309,7 +309,7 @@ print(connection.status)  # "connected"
 `sharing` is `"personal"`, so only your own runs use it, or `"workspace"`, so everyone's do (sharing with particular roles is set in Lodol). A personal connection takes the **Run workflows** permission to add or remove, and one shared with the workspace **Manage apps**. `create` always adds a new connection, never replaces one.
 
 ```python
-slack = lodol.connections.list(app="slack")
+slack = list(lodol.connections.list(app="slack"))
 for connection in slack:
     print(connection.name, connection.status, connection.sharing, connection.in_use)
 
@@ -318,7 +318,7 @@ print(tested.last_test.outcome if tested.last_test else None)  # "working"
 lodol.connections.delete(tested)
 ```
 
-`list` gives the connections the key's member may use, newest first; `connection.in_use` marks the one their runs use for its app. `status` is `"connected"`, `"needs_sign_in"` or `"failing"`. `test` asks the app whether it still accepts a connection, and only reads; `last_test.outcome` is `"working"`, `"failed"` or `"unknown"` (the app has no safe way to test). Deleting a connection can't be undone: a workflow listening through it is turned off, and steps that used it stop working rather than act as another account. Connections are never returned with their credentials.
+`list` gives the connections the key's member may use, newest first, fetched a page at a time as you loop; `connection.in_use` marks the one their runs use for its app, and `connection.connected_by` says who connected it. `status` is `"connected"`, `"needs_sign_in"` or `"failing"`. `test` asks the app whether it still accepts a connection, and only reads; `last_test.outcome` is `"working"`, `"failed"` or `"unknown"` (the app has no safe way to test). Deleting a connection can't be undone (it returns a `Deleted` whose `restorable_until` is `None`): a workflow listening through it is turned off, and steps that used it stop working rather than act as another account. Connections are never returned with their credentials.
 
 These need a key with the **See connected apps** (`connections:read`) or **Connect and remove apps** (`connections:write`) scope, which aren't ticked by default.
 
@@ -332,13 +332,15 @@ for action in lodol.apps.actions("stripe"):
     print(action.id, action.description)
 
 action = lodol.actions.get("stripe_create_coupon")
-print(action.path, action.parameters)  # what a program calls, and with what
+print(action.path)  # "/actions/library/stripe/create-coupon", as a workflow names it
+for parameter in action.parameters or []:
+    print(parameter.name, parameter.type, parameter.required)
 
 trigger = lodol.triggers.search("new Stripe payment")[0]
-print(trigger.id, trigger.outputs)
+print(trigger.id, lodol.triggers.get(trigger).outputs)
 ```
 
-The catalog is what workflows are built from. `search` takes plain words (an app's name, what it does, a category) and returns the best matches first, up to `limit` (10, at most 25). `actions.get` and `triggers.get` give one in full: an action's `path` and parameters (each parameter's type and options are in `action.raw["parameters"]`), a trigger's parameters and what each event it catches holds (`outputs`). An id with nothing behind it raises `NotFoundError`, whose message suggests the closest. Any key may look.
+The catalog is what workflows are built from. `search` takes plain words (an app's name, what it does, a category) and returns the best matches first, up to `limit` (10, at most 25). A search, and `apps.actions` and `apps.triggers` (all of an app's), give a summary of each; `actions.get` and `triggers.get` give one in full: an action's `path` (how a workflow's program names it), its `parameters` (as `Parameter`s, with anything more, such as options, in `parameter.raw`) and what it returns (`returns`, a JSON schema), a trigger's `parameters` and what each event it catches holds (`outputs`). An id with nothing behind it raises `NotFoundError`, whose message suggests the closest. Any key may look.
 
 ## Values
 
@@ -352,15 +354,15 @@ prices = lodol.values.create("prices", columns=["item", "price"])
 lodol.values.add_rows(prices, [{"item": "tea", "price": 4}, {"item": "cake", "price": 6}])
 
 for row in lodol.values.rows(prices):
-    if row.row["item"] == "cake":
+    if row.data["item"] == "cake":
         lodol.values.replace_row(prices, row, {"item": "cake", "price": 7})
 ```
 
 `create` takes a value (text, a number, true or false, a list or a dict), or `columns` alone to start an empty table. A name is letters, numbers and underscores, not starting with a number, and can't be changed. By default every workflow can read a Value; `workflows=[...]` limits it to those, and `workflows_can_change=True` lets running workflows change it, such as a counter they add to. `values.update` changes either later, and `values.set` replaces what it holds.
 
-`values.list()` lists them by name, with a `preview` of what each holds, and a table's `columns` and `row_count`; `values.get` has the value itself, or a table's first 100 rows, and `values.rows` loops over all of them. A secret is listed by name only, with no `id`: it's set in Lodol.
+`values.list()` lists them by name, each with its `type` (`"table"`, or the single value's: `"text"`, `"number"`, `"boolean"`, `"list"` or `"object"`, or `None` for one that holds nothing) and a table's `columns` and `row_count`; `values.get` adds a single value's `value`, and `values.rows` loops over a table's rows, each a `TableRow` with its `index` and its cells (`data`). Secrets aren't listed: they're set in Lodol. `values.delete` deletes one for good; it needs a key with the **Delete values** scope (`values:delete`), which isn't ticked by default.
 
-`replace_row` and `remove_row` take a row as `get` or `rows` gave it: if someone (or a workflow) has changed it since, it's left alone and you get `ConflictError` with `code` `"row_changed"`, so read the table again. Removing a row moves the ones after it up. These need a key with the **values:read** or **values:write** scope.
+`replace_row` and `remove_row` take a row as `rows` gave it: if someone (or a workflow) has changed it since, it's left alone and you get `ConflictError` with `code` `"row_changed"`, so read the table again. `replace_row` returns the row as it now is. Removing a row moves the ones after it up. These need a key with the **values:read** or **values:write** scope.
 
 ## Folders and the Trash
 
@@ -369,16 +371,16 @@ clients = lodol.folders.create("Clients")
 acme = lodol.folders.create("Acme", parent=clients)
 lodol.folders.move(acme, workflows=["665f..."])
 
-for item in lodol.folders.get(acme).contents or []:
-    print(item.kind, item.name)  # "workflow", "Monthly report"
+for workflow in lodol.folders.get(acme).workflows or []:
+    print(workflow.name)  # "Monthly report"
 
 deleted = lodol.folders.delete(acme)
 for item in lodol.trash.list():
-    print(item.kind, item.name, item.restorable_until, item.goes_back_to)
+    print(item.type, item.name, item.restorable_until, item.restores_to)
 lodol.folders.restore(deleted)
 ```
 
-`folders.list()` lists the folders by name, each with how many workflows it holds (`workflow_count`); `folders.get` says what's in one. `move(to, workflows=..., folders=...)` moves workflows and folders into a folder, or out of their folders to the top level with `to=None`. Deleting a folder moves it, with everything in it, to the Trash; `folders.restore` brings it all back where it was within 30 days. `trash.list()` lists what's there, most recently deleted first, up to 200 items, and `workflows.restore` and `folders.restore` take an item from it. Reading folders needs the **List workflows** scope, changing them **Create and edit workflows**, and deleting, restoring and the Trash **Delete workflows**.
+`folders.list()` lists the folders by name, each with how many workflows and folders it holds (`workflow_count`, `folder_count`); `folders.get`, and the calls that make, rename or restore one, say what's in it (`folders` and `workflows`). `move(to, workflows=..., folders=...)` moves workflows and folders into a folder, or out of their folders to the top level with `to=None`. Deleting a folder moves it, with everything in it, to the Trash; `folders.restore` brings it all back where it was within 30 days. `trash.list()` lists what's there, most recently deleted first (`type="workflow"` or `"folder"` for one kind), and `workflows.restore` and `folders.restore` take an item from it. Reading folders needs the **List workflows** scope, changing them **Create and edit workflows**, and deleting, restoring and the Trash **Delete workflows**.
 
 ## Your key and your plan
 
@@ -387,10 +389,10 @@ me = lodol.me()
 print(me.workspace_name, me.member_email, me.scopes)
 
 usage = lodol.usage()
-print(usage.used, usage.limit, usage.resets_at)  # 40 1000 2026-11-01 00:00:00-07:00
+print(usage.used, usage.limit, usage.remaining)  # 40 1000 960
 ```
 
-`me()` says which workspace a key is for, the member it acts for, and its scopes, which is the first thing to check when a call is refused. Any key may ask. `usage()` gives this month's runs: `limit` is how many the plan includes, `None` when it doesn't limit them (Lodol then doesn't count them, so `used` is `None` too).
+`me()` says which workspace a key is for, the member it acts for, and its scopes, which is the first thing to check when a call is refused. Any key may ask. `usage()` gives this month's runs: how many are `used`, how many the plan includes (`limit`), how many `remaining`, and when they come back (`resets_at`); the last three are `None` on a plan that doesn't limit runs.
 
 ## Errors
 
@@ -412,8 +414,8 @@ When Lodol or the network says no, the SDK raises a `LodolError`. Errors from th
 
 ## What happens automatically
 
-- **Retries.** A request that fails for a passing reason (a dropped connection, a server error, a rate limit that clears within a minute) is sent again, up to `max_retries` times, with growing pauses. Only requests that can't take effect twice are retried: reads, checking a workflow and testing a connection; every write that carries an idempotency key; and anything a rate limit refused, since Lodol refuses before doing anything. A request without a key (deleting a workflow or a run) that fails otherwise, and limits that last longer, are reported at once.
-- **Idempotency keys.** Every write Lodol takes one on gets one: runs, run retries, stops, approval answers, workflow saves, copies, restores and settings, turning a workflow on or off, connecting and removing apps, Values and their rows, and folders. So a retry can never start a second run, answer twice, save twice or add a row twice. If a retry finds Lodol still working on the first attempt, it waits for that, up to five minutes, rather than starting again.
+- **Retries.** A request that fails for a passing reason (a dropped connection, a server error, a rate limit that clears within a minute) is sent again, up to `max_retries` times, with growing pauses. Only requests that can't take effect twice are retried: reads, checking a workflow and testing a connection; every write, since each carries an idempotency key; and anything a rate limit refused, since Lodol refuses before doing anything. A `request()` without an `idempotency_key` that fails otherwise, and limits that last longer, are reported at once.
+- **Idempotency keys.** Every write Lodol takes one on gets one: runs, run retries, stops, approval answers, workflow saves, copies, restores and settings, turning a workflow on or off, connecting and removing apps, Values and their rows, folders, and every delete. So a retry can never start a second run, answer twice, save twice or add a row twice. If a retry finds Lodol still working on the first attempt, it waits for that, up to five minutes, rather than starting again.
 - **Timeouts.** Each request may take 30 seconds (`timeout`). Waiting for a run has its own `timeout`.
 - **Security.** Your key is only sent over HTTPS, except to Lodol Local on your own machine, which is reached directly, never through a proxy. It never appears in logs or reprs.
 
@@ -469,8 +471,8 @@ from lodol import Lodol
 
 
 def fake_lodol(request: httpx2.Request) -> httpx2.Response:
-    if request.url.path.endswith("/run-async"):
-        return httpx2.Response(202, json={"execution_id": "683b", "status": "queued"})
+    if request.url.path.endswith("/run"):
+        return httpx2.Response(202, json={"id": "683b", "status": "queued"})
     return httpx2.Response(404, json={"error": "Workflow not found"})
 
 
@@ -489,6 +491,10 @@ body = lodol.request("GET", "/approvals", params={"status": "all"})
 ```
 
 `request` reaches any Developer API endpoint and returns its JSON. Errors raise as they do everywhere else. A write is retried only when you give it an `idempotency_key`.
+
+## Upgrading from 0.2
+
+The next release follows Lodol's developer API as it now names things everywhere, and needs Lodol as of December 2026. `workflows.list()` pages, like every list; a delete returns `Deleted`; `approval.kind` is `approval.type`; and `workflow.created_by` is a `Person`. See [CHANGELOG.md](CHANGELOG.md) for the full list.
 
 ## Upgrading from 0.1
 

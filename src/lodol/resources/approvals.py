@@ -17,14 +17,13 @@ from lodol._transport import (
     APIRequest,
     APIResponse,
     BaseClient,
-    expect_list,
     expect_object,
     new_idempotency_key,
     path_id,
 )
 from lodol.models import Approval, Run, RunStatus, Workflow
 from lodol.pagination import AsyncPaginator, Paginator, advance, check_limit
-from lodol.resources._common import object_id
+from lodol.resources._common import list_request, object_id, parse_page
 from lodol.resources.runs import (
     RunRef,
     Waiting,
@@ -72,7 +71,7 @@ class Approvals:
             cursor: str | None, size: int
         ) -> tuple[list[Approval], str | None]:
             response = self._client._send(_list_request(filters, cursor, size))
-            return _parse_page(response, filters.get("execution_id"))
+            return _parse_page(response)
 
         return Paginator(fetch_page, limit=limit, noun=_noun(filters))
 
@@ -164,7 +163,7 @@ class AsyncApprovals:
             cursor: str | None, size: int
         ) -> tuple[list[Approval], str | None]:
             response = await self._client._send(_list_request(filters, cursor, size))
-            return _parse_page(response, filters.get("execution_id"))
+            return _parse_page(response)
 
         return AsyncPaginator(fetch_page, limit=limit, noun=_noun(filters))
 
@@ -252,14 +251,14 @@ class WaitingForApproval(Waiting[Approval | None]):
         super().__init__(client, run_id, timeout, known, include_steps=True)
         self.approval: Approval | None = None
         # Whether the next check lists the run's pending requests, and from
-        # where, for an older Lodol that lists every run's.
+        # where, past a page of requests the key's member can't see.
         self._looking = False
         self._cursor: str | None = None
 
     def next_request(self) -> APIRequest:
         if not self._looking:
             return super().next_request()
-        filters = {"status": "pending", "execution_id": self.run_id}
+        filters = {"status": "pending", "run_id": self.run_id}
         return _list_request(filters, self._cursor, constants.MAX_PAGE_SIZE)
 
     def checked(self, response: APIResponse) -> float | None:
@@ -268,13 +267,12 @@ class WaitingForApproval(Waiting[Approval | None]):
             # the warning about a listening run and the caller's own line.
             return self._checked_run(parse_run(response))
         self._failing_since = None
-        requests, next_before = _parse_page(response, self.run_id)
+        requests, next_cursor = _parse_page(response)
         self.approval = next((item for item in requests if item.pending), None)
         if self.approval is not None:
             return None
-        if next_before is not None:
-            # An older Lodol, listing every run's: on to the next page.
-            self._cursor = advance(self._cursor, next_before)
+        if next_cursor is not None:
+            self._cursor = advance(self._cursor, next_cursor)
             return self._before_deadline(self._paced(0.0))
         self._looking, self._cursor = False, None
         assert self.latest is not None
@@ -329,7 +327,7 @@ def _list_filters(
         )
     filters = {"status": status}
     if run is not None:
-        filters["execution_id"] = object_id(run, Run, "run")
+        filters["run_id"] = object_id(run, Run, "run")
     if workflow is not None:
         filters["workflow_id"] = object_id(workflow, Workflow, "workflow")
     return filters
@@ -337,42 +335,19 @@ def _list_filters(
 
 def _noun(filters: dict[str, str]) -> str:
     noun = f"{filters['status']} approval requests"
-    if "execution_id" in filters:
-        noun += f" from run {filters['execution_id']}"
+    if "run_id" in filters:
+        noun += f" from run {filters['run_id']}"
     if "workflow_id" in filters:
         noun += f" from workflow {filters['workflow_id']}"
     return noun
 
 
 def _list_request(filters: dict[str, str], cursor: str | None, size: int) -> APIRequest:
-    params = {**filters, "limit": str(size)}
-    if cursor is not None:
-        params["before"] = cursor
-    return APIRequest("GET", "/approvals", params=params)
+    return list_request("/approvals", dict(filters), cursor, size)
 
 
-def _parse_page(
-    response: APIResponse, run_id: str | None
-) -> tuple[list[Approval], str | None]:
-    body = expect_object(response, "GET /approvals")
-    items = [
-        Approval.from_api(item)
-        for item in expect_list(
-            body.get("approvals"), "GET /approvals field 'approvals'", response
-        )
-    ]
-    if run_id is not None:
-        # An older Lodol ignores the run asked for, and lists every run's. A
-        # workflow it ignores too can't be told apart here: the request
-        # names the workflow's id, and the filter may be a version's.
-        # Lodol reads an id whatever its case, and answers in lower case.
-        items = [
-            item
-            for item in items
-            if item.run_id is not None and item.run_id.lower() == run_id.lower()
-        ]
-    next_before = body.get("next_before")
-    return items, str(next_before) if next_before else None
+def _parse_page(response: APIResponse) -> tuple[list[Approval], str | None]:
+    return parse_page(response, "GET /approvals", "approvals", Approval.from_api)
 
 
 def _get_request(approval: ApprovalRef) -> APIRequest:
@@ -387,7 +362,7 @@ def _parse_one(response: APIResponse) -> Approval:
 def _decision_request(
     approval: ApprovalRef, decision: str, comment: str | None
 ) -> APIRequest:
-    if isinstance(approval, Approval) and approval.kind == "reply":
+    if isinstance(approval, Approval) and approval.type == "reply":
         if approval.buttons:
             raise ValueError(
                 "This request has buttons of its own, not Approve and Reject: "
@@ -405,7 +380,7 @@ def _decision_request(
 
 
 def _reply_request(approval: ApprovalRef, text: str) -> APIRequest:
-    if isinstance(approval, Approval) and approval.kind != "reply":
+    if isinstance(approval, Approval) and approval.type != "reply":
         raise ValueError(
             "This request asks for a decision, not a reply: answer it with "
             "approvals.approve() or approvals.reject()"
@@ -431,7 +406,7 @@ def _button_request(
             raise TypeError(f"The {name} must be text, not {type(value).__name__}")
     if isinstance(approval, Approval):
         offered = approval.buttons or (
-            () if approval.kind == "reply" else ("Approve", "Reject")
+            () if approval.type == "reply" else ("Approve", "Reject")
         )
         if not offered:
             raise ValueError(

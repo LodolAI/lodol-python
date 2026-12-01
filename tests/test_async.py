@@ -12,8 +12,7 @@ from lodol import (
     AsyncLodol,
     BadRequestError,
     ConflictError,
-    DeletedRun,
-    DeletedWorkflow,
+    Deleted,
     InternalServerError,
     RunFailedError,
     RunLimitError,
@@ -37,15 +36,15 @@ async def test_workflows(aclient: AsyncLodol, api: FakeAPI) -> None:
     api.queue(
         respond(200, {"workflows": [workflow_json()]}),
         respond(200, workflow_json(program={"body": []})),
-        respond(200, {"id": "665f", "name": "Monthly report", "deleted": True}),
+        respond(200, {"id": "665f", "deleted": True, "restorable_until": None}),
     )
 
-    (workflow,) = await aclient.workflows.list()
+    (workflow,) = [w async for w in aclient.workflows.list()]
     detailed = await aclient.workflows.get(workflow)
     deleted = await aclient.workflows.delete(workflow)
 
     assert detailed.program == {"body": []}
-    assert deleted == DeletedWorkflow(id="665f", name="Monthly report")
+    assert deleted == Deleted(id="665f")
     assert [api.sent(i)[0] for i in range(3)] == ["GET", "GET", "DELETE"]
 
 
@@ -147,19 +146,20 @@ async def test_wait_rides_out_an_outage(
 async def test_list_pages_with_async_for(aclient: AsyncLodol, api: FakeAPI) -> None:
     api.queue(
         respond(
-            200, {"executions": [run_json(execution_id=f"r{i}") for i in range(100)]}
+            200,
+            {"runs": [run_json(id=f"r{i}") for i in range(100)], "next_cursor": "c1"},
         ),
-        respond(200, {"executions": [run_json(execution_id="r100")]}),
+        respond(200, {"runs": [run_json(id="r100")], "next_cursor": None}),
     )
 
     ids = [run.id async for run in aclient.runs.list(workflow="665f")]
 
     assert len(ids) == 101
-    assert api.sent(1)[2] == {"limit": "100", "workflow_id": "665f", "after": "r99"}
+    assert api.sent(1)[2] == {"workflow_id": "665f", "limit": "100", "cursor": "c1"}
 
 
 async def test_list_with_filters(aclient: AsyncLodol, api: FakeAPI) -> None:
-    api.queue(respond(200, {"executions": [run_json(execution_id="r1")]}))
+    api.queue(respond(200, {"runs": [run_json(id="r1")]}))
 
     runs = aclient.runs.list(
         status=["failed", "stopped"],
@@ -185,7 +185,7 @@ async def test_a_bad_filter_is_refused_before_anything_is_sent(
 
 
 async def test_list_with_a_limit(aclient: AsyncLodol, api: FakeAPI) -> None:
-    api.queue(respond(200, {"executions": [run_json(execution_id="r1")]}))
+    api.queue(respond(200, {"runs": [run_json(id="r1")]}))
 
     runs = [run async for run in aclient.runs.list(limit=1)]
 
@@ -228,10 +228,10 @@ async def test_stop_returns_the_stopping_run(aclient: AsyncLodol, api: FakeAPI) 
 
 async def test_retry(aclient: AsyncLodol, api: FakeAPI, clock: FakeClock) -> None:
     api.queue(
-        respond(202, run_json(execution_id="684c", retry_of="683b")),
-        respond(202, run_json(execution_id="684d", retry_of="683b")),
-        respond(200, run_json(execution_id="684d", status="success")),
-        respond(200, run_json(execution_id="684d", status="success", steps=[])),
+        respond(202, run_json(id="684c", retry_of="683b")),
+        respond(202, run_json(id="684d", retry_of="683b")),
+        respond(200, run_json(id="684d", status="success")),
+        respond(200, run_json(id="684d", status="success", steps=[])),
     )
 
     retry = await aclient.runs.retry("683b")
@@ -241,7 +241,7 @@ async def test_retry(aclient: AsyncLodol, api: FakeAPI, clock: FakeClock) -> Non
 
     assert retry.retry_of == "683b" and retry.status == "queued"
     assert again.succeeded and again.steps == []
-    assert api.sent(0)[:2] == ("POST", "/executions/683b/retry")
+    assert api.sent(0)[:2] == ("POST", "/runs/683b/retry")
     assert api.body(0) == {"from": "failed_step"}
     assert api.body(1) == {"from": "start"}
     assert api.requests[1].headers["Idempotency-Key"] == "retry:683b"
@@ -255,20 +255,20 @@ async def test_a_retry_timeout_needs_wait(aclient: AsyncLodol, api: FakeAPI) -> 
 
 
 async def test_delete_run(aclient: AsyncLodol, api: FakeAPI) -> None:
-    api.queue(respond(200, {"execution_id": "683b", "deleted": True}))
+    api.queue(respond(200, {"id": "683b", "deleted": True, "restorable_until": None}))
 
     deleted = await aclient.runs.delete("683b")
 
-    assert deleted == DeletedRun(id="683b")
-    assert api.sent() == ("DELETE", "/executions/683b", {})
+    assert deleted == Deleted(id="683b")
+    assert api.sent() == ("DELETE", "/runs/683b", {})
 
 
 async def test_approvals(aclient: AsyncLodol, api: FakeAPI) -> None:
     api.queue(
-        respond(200, {"approvals": [approval_json()], "next_before": None}),
+        respond(200, {"approvals": [approval_json()], "next_cursor": None}),
         respond(200, approval_json(status="approved")),
         respond(200, approval_json(status="rejected")),
-        respond(200, approval_json(kind="reply", status="replied")),
+        respond(200, approval_json(type="reply", status="replied")),
         respond(200, approval_json()),
     )
 
@@ -285,7 +285,7 @@ async def test_approvals(aclient: AsyncLodol, api: FakeAPI) -> None:
 
 
 async def test_answer_presses_a_button(aclient: AsyncLodol, api: FakeAPI) -> None:
-    api.queue(respond(200, approval_json(kind="reply", status="replied")))
+    api.queue(respond(200, approval_json(type="reply", status="replied")))
 
     answered = await aclient.approvals.answer("a1", "Submit", reply="Done")
 
@@ -319,10 +319,10 @@ async def test_wait_for_an_approval(
 ) -> None:
     api.queue(
         respond(200, run_json(status="awaiting_approval")),
-        respond(200, {"approvals": [], "next_before": None}),
+        respond(200, {"approvals": [], "next_cursor": None}),
         respond(200, run_json(status="awaiting_approval")),
-        respond(200, {"approvals": [approval_json()], "next_before": None}),
-        respond(200, {"approvals": [approval_json()], "next_before": None}),
+        respond(200, {"approvals": [approval_json()], "next_cursor": None}),
+        respond(200, {"approvals": [approval_json()], "next_cursor": None}),
         respond(200, run_json(status="success")),
     )
 
@@ -334,7 +334,7 @@ async def test_wait_for_an_approval(
     assert [a.id for a in listed] == ["a1"]
     assert api.sent(4)[2] == {
         "status": "pending",
-        "execution_id": "683b",
+        "run_id": "683b",
         "workflow_id": "665f",
         "limit": "100",
     }
@@ -370,7 +370,7 @@ async def test_retries_sleep_without_blocking(
         respond(200, {"workflows": []}),
     )
 
-    assert await aclient.workflows.list() == []
+    assert [w async for w in aclient.workflows.list()] == []
     assert clock.sleeps[1] == 2.0
 
 
@@ -385,7 +385,7 @@ async def test_a_timeout_after_retries(aclient: AsyncLodol, api: FakeAPI) -> Non
     api.queue(*[respond(500)] * 3)
 
     with pytest.raises(InternalServerError):
-        await aclient.workflows.list()
+        [w async for w in aclient.workflows.list()]
 
 
 async def test_request(aclient: AsyncLodol, api: FakeAPI) -> None:
@@ -514,7 +514,7 @@ async def test_an_answer_that_cant_be_read(aclient: AsyncLodol, api: FakeAPI) ->
     api.queue(httpx2.DecodingError("bad gzip"))
 
     with pytest.raises(APIConnectionError, match="couldn't be read"):
-        await aclient.workflows.list()
+        [w async for w in aclient.workflows.list()]
 
 
 async def test_an_earlier_attempt_still_in_flight_after_five_minutes(

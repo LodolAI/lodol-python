@@ -16,6 +16,7 @@ from lodol import (
     BadRequestError,
     ConflictError,
     ConnectInBrowserError,
+    FolderItem,
     Lodol,
     NotFoundError,
     PermissionDeniedError,
@@ -31,7 +32,7 @@ from tests.standin import KEY, Server, address
 
 def test_the_whole_journey(server: Server) -> None:
     with Lodol(api_key=KEY, base_url=address(server)) as lodol:
-        workflows = lodol.workflows.list()
+        workflows = list(lodol.workflows.list())
         report = next(w for w in workflows if w.name == "Monthly report")
         assert [i.name for i in report.inputs] == ["client"]
 
@@ -65,7 +66,7 @@ def test_the_whole_journey(server: Server) -> None:
             lodol.workflows.run(report)
 
         pending = list(lodol.approvals.list())
-        assert [a.kind for a in pending] == ["reply", "approval"]
+        assert [a.type for a in pending] == ["reply", "approval"]
         replied = lodol.approvals.reply(pending[0], "4471")
         approved = lodol.approvals.approve(pending[1], comment="Checked")
         assert replied.decision is not None and replied.decision.reply == "4471"
@@ -79,7 +80,7 @@ def test_the_whole_journey(server: Server) -> None:
         assert list(lodol.approvals.list()) == []
 
         deleted = lodol.workflows.delete(report)
-        assert deleted.name == "Monthly report"
+        assert deleted.id == report.id and deleted.restorable_until is not None
         with pytest.raises(NotFoundError):
             lodol.workflows.get(report)
 
@@ -108,10 +109,10 @@ def test_approvals_the_key_cant_see_dont_cut_a_list_short(server: Server) -> Non
     server.state.approvals = [
         {
             "id": f"a{n}",
-            "kind": "approval",
+            "type": "approval",
             "status": "pending",
             "title": f"Request {n}",
-            "execution_id": "r0",
+            "run_id": "r0",
             "workflow_id": "7a1c" if n in (2, 3, 5) else "665f",
         }
         for n in range(6, 0, -1)
@@ -129,21 +130,21 @@ def test_a_request_no_longer_pending_says_what_happened_to_it(
     with Lodol(api_key=KEY, base_url=address(server)) as lodol:
         run = lodol.workflows.run("665f", inputs={"client": "Acme"})
         server.state.approvals = [
-            {"id": "a5", "kind": "approval", "status": "pending", "title": "Stop?"},
-            {"id": "a4", "kind": "reply", "status": "pending", "title": "Why?"},
-            {"id": "a3", "kind": "approval", "status": "expired", "title": "Late"},
+            {"id": "a5", "type": "approval", "status": "pending", "title": "Stop?"},
+            {"id": "a4", "type": "reply", "status": "pending", "title": "Why?"},
+            {"id": "a3", "type": "approval", "status": "expired", "title": "Late"},
             {
                 "id": "a2",
-                "kind": "approval",
+                "type": "approval",
                 "status": "approved",
                 "title": "Timed out",
                 "decision": {"decision": "approved", "via": "timeout"},
             },
-            {"id": "a1", "kind": "approval", "status": "pending", "title": "Fine"},
+            {"id": "a1", "type": "approval", "status": "pending", "title": "Fine"},
         ]
         for approval in server.state.approvals:
-            approval.update(execution_id="r0", workflow_id="665f")
-        server.state.approvals[0]["execution_id"] = run.id
+            approval.update(run_id="r0", workflow_id="665f")
+        server.state.approvals[0]["run_id"] = run.id
         server.state.approvals[1]["workflow_id"] = "9b2e"
         lodol.runs.stop(run)
         lodol.workflows.delete("9b2e")
@@ -201,20 +202,6 @@ def test_waiting_for_a_run_that_is_stopped_before_it_asks(server: Server) -> Non
         with pytest.raises(RunFailedError, match="was stopped"):
             lodol.approvals.wait_for(run, timeout=10)
         assert lodol.approvals.get(asked).status == ApprovalStatus.CANCELLED
-
-
-def test_waiting_for_an_approval_on_an_older_lodol(server: Server) -> None:
-    """Which lists every run's requests, whatever the run asked for."""
-    server.state.filters_approvals = False
-    with Lodol(api_key=KEY, base_url=address(server)) as lodol:
-        run = lodol.workflows.run("4e8d")
-
-        asked = lodol.approvals.wait_for(run, timeout=10)
-
-        assert asked is not None and asked.run_id == run.id
-        assert [a.run_id for a in lodol.approvals.list(run=run)] == [run.id]
-        # A workflow can't be told apart: every pending request is listed.
-        assert len(list(lodol.approvals.list(workflow="4e8d"))) == 3
 
 
 def display(text: str) -> dict[str, Any]:
@@ -354,7 +341,7 @@ def test_your_own_key_starts_a_run_once(server: Server) -> None:
 def test_a_wrong_key(server: Server) -> None:
     with Lodol(api_key="sk_live_wrong", base_url=address(server)) as lodol:
         with pytest.raises(AuthenticationError, match="Invalid or expired API key"):
-            lodol.workflows.list()
+            list(lodol.workflows.list())
 
 
 def test_a_slow_server_times_out(server: Server) -> None:
@@ -363,7 +350,7 @@ def test_a_slow_server_times_out(server: Server) -> None:
         api_key=KEY, base_url=address(server), timeout=0.2, max_retries=1
     ) as lodol:
         with pytest.raises(APITimeoutError, match="within 0.2 seconds"):
-            lodol.workflows.list()
+            list(lodol.workflows.list())
     # The read was retried once: a read can't take effect twice.
     assert len(server.state.headers_seen) == 2
 
@@ -465,8 +452,8 @@ def test_finding_runs(server: Server) -> None:
         assert len(ids(started_from=at_utc_plus_two)) == 3
 
         # What the SDK refuses, Lodol would have taken as no filter at all.
-        unfiltered = lodol.request("GET", "/executions", params={"status": "faild"})
-        assert len(unfiltered["executions"]) == 4
+        unfiltered = lodol.request("GET", "/runs", params={"status": "faild"})
+        assert len(unfiltered["runs"]) == 4
         with pytest.raises(ValueError, match="'faild' isn't a status"):
             lodol.runs.list(status="faild")
 
@@ -542,8 +529,8 @@ def test_an_error_names_its_request(server: Server) -> None:
     error = missing.value
     assert error.code == "not_found"
     assert error.request_id is not None and error.request_id.startswith("req_")
-    assert str(error) == f"Execution not found (request ID: {error.request_id})"
-    assert error.message == "Execution not found"
+    assert str(error) == f"Run not found (request ID: {error.request_id})"
+    assert error.message == "Run not found"
 
 
 def test_connecting_an_app(server: Server) -> None:
@@ -566,20 +553,23 @@ def test_connecting_an_app(server: Server) -> None:
         created = lodol.connections.create(
             stripe, {"secretKey": "sk_live_x"}, name="Live key", sharing="workspace"
         )
-        assert created.app == "stripe" and created.sharing == "workspace"
+        assert created.app_id == "stripe" and created.sharing == "workspace"
+        assert created.connected_by is not None
         assert [c.id for c in lodol.connections.list(app="stripe")] == [created.id]
-        assert len(lodol.connections.list()) == 2
+        assert len(list(lodol.connections.list())) == 2
+        assert len(list(lodol.connections.list(limit=1))) == 1
         tested = lodol.connections.test(created)
         assert tested.last_test is not None and tested.last_test.outcome == "working"
         assert lodol.connections.get(created).last_test == tested.last_test
 
-        assert lodol.connections.delete(created).id == created.id
+        deleted = lodol.connections.delete(created)
+        assert deleted.id == created.id and deleted.restorable_until is None
         with pytest.raises(NotFoundError):
             lodol.connections.get(created)
 
         server.state.scopes.discard("connections:read")
         with pytest.raises(PermissionDeniedError):
-            lodol.connections.list()
+            list(lodol.connections.list())
 
 
 def test_the_catalog_and_who_the_key_is(server: Server) -> None:
@@ -588,18 +578,24 @@ def test_the_catalog_and_who_the_key_is(server: Server) -> None:
         assert me.workspace_handle == "acme" and "values:read" in me.scopes
         lodol.workflows.run("665f", inputs={"client": "Acme"})
         usage = lodol.usage()
-        assert (usage.used, usage.limit, usage.left) == (1, 1000, 999)
+        assert (usage.used, usage.limit, usage.remaining) == (1, 1000, 999)
 
         (stripe,) = lodol.apps.search("stripe")
         assert stripe.name == "Stripe" and stripe.connected is False
         (coupon,) = lodol.apps.actions(stripe)
+        assert coupon.app_id == "stripe" and coupon.parameters is None
         full = lodol.actions.get(coupon)
+        assert coupon.path is None
         assert full.path == "/actions/library/stripe/create-coupon"
-        assert full.parameters == coupon.parameters == ["percent_off", "duration"]
+        assert [p.name for p in full.parameters or []] == ["percent_off", "duration"]
+        assert full.returns is not None
         assert [a.id for a in lodol.actions.search("email")] == ["gmail_send_email"]
         with pytest.raises(NotFoundError, match="Did you mean"):
             lodol.actions.get("stripe_create_cupon")
         (payment,) = lodol.triggers.search("payment")
+        assert payment.app_id == "stripe" and payment.outputs is None
+        assert list(lodol.apps.triggers(stripe)) == [payment]
+        assert list(lodol.apps.triggers("gmail")) == []
         assert lodol.triggers.get(payment).outputs == {"amount": "The amount in cents."}
 
 
@@ -609,30 +605,33 @@ def test_a_workflows_life(server: Server) -> None:
         assert listener.on is False and listener.url is not None
         assert lodol.workflows.get("665f").on is None
 
-        assert lodol.workflows.turn_on(listener).on
+        on = lodol.workflows.turn_on(listener)
+        assert on.on and on.program is not None
         assert lodol.workflows.get(listener).on is True
-        assert lodol.workflows.next_runs(listener, count=2).times[0].hour == 10
+        assert [t.hour for t in lodol.workflows.next_runs(listener, count=2)] == [
+            10,
+            11,
+        ]
         off = lodol.workflows.turn_off(listener)
-        assert off.on is False and off.was_on is True
-        assert off.url == listener.url
-        assert lodol.workflows.turn_off(listener).was_on is False
+        assert off.on is False and off.url == listener.url
+        assert lodol.workflows.turn_off(listener).on is False
         for switch in (lodol.workflows.turn_on, lodol.workflows.turn_off):
             with pytest.raises(BadRequestError) as manual:
                 switch("665f")
             assert manual.value.code == "workflow_not_runnable"
 
         copy = lodol.workflows.duplicate("665f")
-        assert copy.name == "Monthly report (copy)" and copy.copied_from == "665f"
-        assert lodol.workflows.get(copy).inputs[0].name == "client"
+        assert copy.name == "Monthly report (copy)" and copy.id != "665f"
+        assert copy.inputs[0].name == "client" and copy.program is not None
         run = lodol.workflows.run(copy, inputs={"client": "Acme"}, wait=True)
         assert run.url is not None and run.url.endswith(run.id)
 
         deleted = lodol.workflows.delete(copy)
         assert deleted.restorable_until is not None
-        (trashed,) = lodol.trash.list(kind="workflow")
+        (trashed,) = lodol.trash.list(type="workflow")
         assert trashed.id == copy.id and trashed.name == copy.name
         restored = lodol.workflows.restore(trashed)
-        assert restored.id == copy.id
+        assert restored == lodol.workflows.get(copy)
         with pytest.raises(NotFoundError):
             lodol.workflows.restore(trashed)
 
@@ -640,10 +639,11 @@ def test_a_workflows_life(server: Server) -> None:
         versions = list(lodol.workflows.versions(copy))
         assert [v.number for v in versions] == [2, 1] and versions[0].current
         assert versions[0].id == edited.version_id
+        assert versions[0].saved_by is not None and versions[0].workflow_id == copy.id
         with pytest.raises(BadRequestError, match="is at now"):
             lodol.workflows.restore_version(copy, versions[0])
         back = lodol.workflows.restore_version(copy, versions[1])
-        assert back.number == 3 and back.current
+        assert back.id == copy.id and back.version_id == f"v{copy.id}.3"
 
         settings = lodol.workflows.update_settings(
             copy, also_tell=["kim@acme.test"], turn_off_after_failures=3
@@ -664,51 +664,63 @@ def test_values_and_tables(server: Server) -> None:
             lodol.values.create("count", 1)
 
         listed = {v.name: v for v in lodol.values.list()}
-        assert listed["count"].preview == "4"
+        # A list leaves out what a single value holds.
+        assert listed["count"].value is None and lodol.values.get(count).value == 4
         prices = listed["price_list"]
         assert prices.is_table and prices.row_count == 2
 
-        lodol.values.add_rows(prices, [{"item": "pie", "price": 5}])
+        assert (
+            lodol.values.add_rows(prices, [{"item": "pie", "price": 5}]).row_count == 3
+        )
         tea, cake, pie = lodol.values.rows(prices)
-        assert pie.row == {"item": "pie", "price": 5}
-        lodol.values.replace_row(prices, cake, {"item": "cake", "price": 7})
+        assert pie.data == {"item": "pie", "price": 5}
+        new_cake = lodol.values.replace_row(prices, cake, {"item": "cake", "price": 7})
+        assert new_cake.data == {"item": "cake", "price": 7}
         with pytest.raises(ConflictError) as changed:
             lodol.values.remove_row(prices, cake)
         assert changed.value.code == "row_changed"
-        assert lodol.values.remove_row(prices, tea).row_count == 2
-        assert [r.row["item"] for r in lodol.values.get(prices).rows or []] == [
-            "cake",
-            "pie",
-        ]
+        lodol.values.remove_row(prices, tea)
+        assert [r.data["item"] for r in lodol.values.rows(prices)] == ["cake", "pie"]
         server.state.values[prices.id]["rows"] *= 60
         assert len(list(lodol.values.rows(prices))) == 120
         assert len(list(lodol.values.rows(prices, limit=101))) == 101
+
+        assert lodol.values.delete(count).restorable_until is None
+        with pytest.raises(NotFoundError):
+            lodol.values.get(count)
+        server.state.scopes.discard("values:delete")
+        with pytest.raises(PermissionDeniedError):
+            lodol.values.delete(prices)
 
 
 def test_folders_and_the_trash(server: Server) -> None:
     with Lodol(api_key=KEY, base_url=address(server)) as lodol:
         clients = lodol.folders.create("Clients")
         acme = lodol.folders.create("Acme", parent=clients)
-        assert acme.parent_id == clients.id
+        assert acme.parent_folder_id == clients.id
+        assert lodol.folders.get(clients).folders == [
+            FolderItem(type="folder", id=acme.id, name="Acme")
+        ]
         moved = lodol.folders.move(acme, workflows=["665f", "4e8d"])
         assert [m.id for m in moved] == ["665f", "4e8d"]
-        assert [w.name for w in lodol.folders.get(acme).workflows] == [
+        assert [w.name for w in lodol.folders.get(acme).workflows or []] == [
             "Monthly report",
             "Pay invoice",
         ]
         assert [f.name for f in lodol.folders.list()] == ["Acme", "Clients"]
         assert [f.workflow_count for f in lodol.folders.list(search="acme")] == [2]
+        assert len(list(lodol.folders.list(limit=1))) == 1
         assert lodol.folders.rename(acme, "Acme Corp").name == "Acme Corp"
         lodol.folders.move(None, workflows=["4e8d"])
-        assert [w.id for w in lodol.folders.get(acme).workflows] == ["665f"]
+        assert [w.id for w in lodol.folders.get(acme).workflows or []] == ["665f"]
 
         deleted = lodol.folders.delete(acme)
         with pytest.raises(NotFoundError):
             lodol.folders.get(acme)
-        (trashed,) = lodol.trash.list(kind="folder")
-        assert trashed.name == "Acme Corp"
+        (trashed,) = lodol.trash.list(type="folder")
+        assert trashed.name == "Acme Corp" and trashed.deleted_by is not None
         assert lodol.folders.restore(deleted).name == "Acme Corp"
-        assert lodol.trash.list() == []
+        assert list(lodol.trash.list()) == []
 
 
 @pytest.mark.anyio
@@ -718,29 +730,39 @@ async def test_everything_new_async(server: Server) -> None:
         assert (await lodol.usage()).limit == 1000
         stripe = await lodol.apps.get("stripe")
         assert [a.id for a in await lodol.apps.search("stripe")] == [stripe.id]
-        (coupon,) = await lodol.apps.actions(stripe)
-        assert (await lodol.actions.get(coupon)).path is not None
+        (coupon,) = [a async for a in lodol.apps.actions(stripe)]
+        assert (await lodol.actions.get(coupon)).parameters
         assert len(await lodol.actions.search("coupon")) == 1
         (payment,) = await lodol.triggers.search("payment")
         assert (await lodol.triggers.get(payment)).name == "New payment"
 
         created = await lodol.connections.create(stripe, {"secretKey": "sk_live_x"})
         assert (await lodol.connections.get(created)).id == created.id
-        assert len(await lodol.connections.list(app=stripe)) == 1
+        assert len([c async for c in lodol.connections.list(app=stripe)]) == 1
         assert (await lodol.connections.test(created)).last_test is not None
-        assert (await lodol.connections.delete(created)).app == "stripe"
+        assert (await lodol.connections.delete(created)).id == created.id
 
         assert (await lodol.workflows.turn_on("9b2e")).on
-        assert (await lodol.workflows.next_runs("9b2e")).on is True
-        assert (await lodol.workflows.turn_off("9b2e")).was_on is True
+        assert len(await lodol.workflows.next_runs("9b2e")) == 3
+        assert (await lodol.workflows.turn_off("9b2e")).on is False
+        assert len([w async for w in lodol.workflows.list()]) == 5
+        # "New invoices", "Pay invoice", "Sync invoices": by name.
+        assert [w.id async for w in lodol.workflows.list(search="invoice")] == [
+            "9b2e",
+            "4e8d",
+            "5c3d",
+        ]
+        (payment,) = [t async for t in lodol.apps.triggers("stripe")]
+        assert payment.name == "New payment"
         copy = await lodol.workflows.duplicate("665f", name="Copy")
         await lodol.workflows.update(copy, name="Copy 2")
         versions = [v async for v in lodol.workflows.versions(copy)]
-        assert (await lodol.workflows.restore_version(copy, versions[1])).current
+        restored = await lodol.workflows.restore_version(copy, versions[1])
+        assert restored.version_id == f"v{copy.id}.3"
         await lodol.workflows.update_settings(copy, turn_off_after_failures=0)
         assert (await lodol.workflows.settings(copy)).turn_off_after_failures == 0
         await lodol.workflows.delete(copy)
-        (trashed,) = await lodol.trash.list()
+        (trashed,) = [t async for t in lodol.trash.list()]
         assert (await lodol.workflows.restore(trashed)).id == copy.id
 
         count = await lodol.values.create("count", 1)
@@ -752,14 +774,17 @@ async def test_everything_new_async(server: Server) -> None:
         first, second = [r async for r in lodol.values.rows(table)]
         await lodol.values.replace_row(table, second, {"id": 3})
         await lodol.values.remove_row(table, first)
-        assert (await lodol.values.get(table)).rows == [
-            TableRow(index=0, row={"id": 3})
+        assert [r async for r in lodol.values.rows(table)] == [
+            TableRow(index=0, data={"id": 3})
         ]
+        assert (await lodol.values.delete(count)).id == count.id
 
         folder = await lodol.folders.create("Reports")
         await lodol.folders.move(folder, workflows=[copy])
         await lodol.folders.rename(folder, "Monthly")
         assert [f.name async for f in lodol.folders.list()] == ["Monthly"]
-        assert (await lodol.folders.get(folder)).workflows[0].id == copy.id
+        assert (await lodol.folders.get(folder)).workflows == [
+            FolderItem(type="workflow", id=copy.id, name="Copy 2", url=copy.url)
+        ]
         deleted = await lodol.folders.delete(folder)
         assert (await lodol.folders.restore(deleted)).id == folder.id

@@ -1,6 +1,10 @@
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Callable, Mapping, TypeVar
+
+from lodol._transport import APIRequest, APIResponse, expect_list, expect_object
+
+T = TypeVar("T")
 
 
 def object_id(value: Any, model: type | tuple[type, ...], noun: str) -> str:
@@ -30,10 +34,25 @@ def text(value: Any, name: str) -> str:
     return value
 
 
-def offset_cursor(body: dict[str, Any]) -> str | None:
-    """The next page of a list paged by offset, as a cursor, or ``None``
-    after the last."""
-    next_offset = body.get("next_offset")
-    if isinstance(next_offset, int) and not isinstance(next_offset, bool):
-        return str(next_offset)
-    return None
+def list_request(
+    path: str, filters: Mapping[str, str | list[str]], cursor: str | None, size: int
+) -> APIRequest:
+    """One page of a list: every list takes ``limit`` and ``cursor``."""
+    params: dict[str, str | list[str]] = {**filters, "limit": str(size)}
+    if cursor is not None:
+        params["cursor"] = cursor
+    return APIRequest("GET", path, params=params)
+
+
+def parse_page(
+    response: APIResponse,
+    context: str,
+    key: str,
+    parse: Callable[[dict[str, Any]], T],
+) -> tuple[list[T], str | None]:
+    """A page of a list: its items, and the cursor of the next page, or
+    ``None`` after the last."""
+    body = expect_object(response, context)
+    items = expect_list(body.get(key), f"{context} field '{key}'", response)
+    next_cursor = body.get("next_cursor")
+    return [parse(item) for item in items], (str(next_cursor) if next_cursor else None)

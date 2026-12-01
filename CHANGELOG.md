@@ -5,17 +5,36 @@
 ### New
 
 - **Requests with buttons of their own.** Lodol's Ask a person step (Request approval, before) can offer any buttons, such as a single Submit or Post it and Skip, with a written answer that's optional, required or left out, and text the person can change before they answer. `approvals.answer(approval, button, reply=..., draft=...)` presses one. `Approval.buttons`, `written_answer`, `draft` and `timeout_answer` say how a request is answered, and `Decision.answer` and `Decision.draft` how it was. An approval's buttons are `"Approve"` and `"Reject"`, so `answer` works on it too; `approve`, `reject` and `reply` work as before, and point to `answer` when given a request with buttons of its own. Needs Lodol with LodolAI/lodol#5701; against an older Lodol, a request reads with the buttons its kind has.
-- **Connecting apps.** `lodol.connections` lists the apps a key's member may use (`list(app=...)`), looks one up, connects an app that takes a key or other credentials (`create(app, credentials, name=..., sharing=...)`), asks the app whether it still accepts one (`test`) and removes one (`delete`), as `Connection`s, never with their credentials. `apps.get(app)` says how an app connects and which credentials it takes. Credentials an app refuses raise `BadRequestError` with `code` `"credentials_rejected"`, and an app connected by signing in raises `ConnectInBrowserError`, a kind of `BadRequestError` (`code` `"connect_in_browser"`) whose `connect_url` says where a person connects it; either way nothing is saved. They need a key with the new **See connected apps** or **Connect and remove apps** scope.
-- **Turning workflows on and off.** `workflows.turn_on(workflow)` turns on one that starts from its own trigger or schedule without running it, and `turn_off` turns it off. `Workflow.on` says whether it is on (`None` for one that runs only when started), and `workflows.next_runs` when a scheduled one runs next.
-- **The Trash.** `workflows.delete` now moves a workflow to the Trash, as Lodol does, and `workflows.restore` brings it back, with the same `id`, for 30 days (`DeletedWorkflow.restorable_until`). `lodol.trash.list()` lists what's there.
-- **Copies, versions and settings.** `workflows.duplicate`, `workflows.versions` (as `WorkflowVersion`s, newest first) and `workflows.restore_version`, and `workflows.settings` and `update_settings` for who hears when a workflow fails and when it turns itself off.
-- **Values.** `lodol.values` lists, reads, creates and changes what workflows keep between runs (`create`, `set`, `update`), and a table's rows: `rows` loops over them, and `add_rows`, `replace_row` and `remove_row` change them, leaving a row someone changed since it was read alone.
+- **Connecting apps.** `lodol.connections` lists the apps a key's member may use (`list(app=...)`), looks one up, connects an app that takes a key or other credentials (`create(app, credentials, name=..., sharing=...)`), asks the app whether it still accepts one (`test`) and removes one (`delete`), as `Connection`s, never with their credentials; `connection.connected_by` says who connected it. `apps.get(app)` says how an app connects and which credentials it takes. Credentials an app refuses raise `BadRequestError` with `code` `"credentials_rejected"`, and an app connected by signing in raises `ConnectInBrowserError`, a kind of `BadRequestError` (`code` `"connect_in_browser"`) whose `connect_url` says where a person connects it; either way nothing is saved. They need a key with the new **See connected apps** or **Connect and remove apps** scope.
+- **Turning workflows on and off.** `workflows.turn_on(workflow)` turns on one that starts from its own trigger or schedule without running it, and `turn_off` turns it off; each returns the workflow as it now is. `Workflow.on` says whether it is on (`None` for one that runs only when started), and `workflows.next_runs` when a scheduled one runs next, as `datetime`s.
+- **The Trash.** `workflows.delete` now moves a workflow to the Trash, as Lodol does, and `workflows.restore` brings it back, with the same `id`, until `Deleted.restorable_until`, 30 days on. `lodol.trash.list(type=..., search=...)` lists what's there, as `TrashItem`s.
+- **Copies, versions and settings.** `workflows.duplicate` returns the copy, `workflows.versions` lists `WorkflowVersion`s, newest first, and `workflows.restore_version` makes one current and returns the workflow. `workflows.settings` and `update_settings` say and change who hears when a workflow fails and when it turns itself off.
+- **Values.** `lodol.values` lists, reads, creates, changes (`set`, `update`) and deletes (`delete`, with the new **Delete values** scope) what workflows keep between runs, and a table's rows: `rows` lists them as `TableRow`s, and `add_rows`, `replace_row` and `remove_row` change them, leaving a row someone changed since it was read alone (`ConflictError`, `code` `"row_changed"`).
 - **Folders.** `lodol.folders` lists, reads, creates, renames, moves into and out of, deletes and restores folders.
-- **The catalog.** `lodol.apps`, `lodol.actions` and `lodol.triggers` search what workflows are built from and look one up in full.
+- **The catalog.** `lodol.apps`, `lodol.actions` and `lodol.triggers` search what workflows are built from and look one up in full, with its `Parameter`s and, for an action, the `path` a workflow names it by; `apps.actions(app)` and `apps.triggers(app)` list all of an app's.
 - **`lodol.me()`** says which workspace a key is for, whom it acts for and its scopes, and **`lodol.usage()`** this month's runs against the plan's limit.
-- `Workflow.url` now comes with every workflow, not only a saved one, and `Run.url` says where to see a run in Lodol.
+- `Workflow.url` now comes with every workflow, not only a saved one, with `folder_id` and `created_by`; and `Run.url` says where to see a run in Lodol.
+- **One way to page.** Every list (workflows, runs, approval requests, connections, Values and their rows, folders, versions, the Trash) is a `Paginator` that fetches a page at a time as you loop, with `limit=` to stop early; the searches return their best matches as a list.
 
-These need Lodol with the developer API's connections, Values, folders, Trash, catalog and usage endpoints.
+### Changed
+
+Lodol's developer API now names things the same way everywhere, and the SDK follows it. It needs Lodol as of December 2026: runs are at `/runs`, started with `POST /workflows/:id/run`, and every list pages with a cursor. Update an older Lodol Local before upgrading.
+
+- **`workflows.list()` returns a `Paginator`**, not a list, now that Lodol pages workflows, and takes `search=` to find workflows by name. Looping over it, or `list(...)` around it, works as before; indexing it doesn't.
+- **A delete returns `Deleted`**, with the `id` of what it removed and `restorable_until` (`None` for what can't be restored, such as a run). It replaces `DeletedWorkflow`, whose `name` is gone, and `DeletedRun`, whose `started_runs_deleted` Lodol no longer reports.
+- **`Approval.kind` is `Approval.type`**, as Lodol names it; its values are unchanged.
+- **`Workflow.created_by` is a `Person`** (`id` and `name`), not the member's id as text.
+
+### Upgrading from 0.2
+
+| 0.2 | Now |
+| --- | --- |
+| `workflows = lodol.workflows.list()`, then `workflows[0]` | `list(lodol.workflows.list())[0]`, or loop over it |
+| `DeletedWorkflow`, `deleted.name` | `Deleted`; get the name before deleting |
+| `DeletedRun`, `deleted.started_runs_deleted` | `Deleted` |
+| `approval.kind` | `approval.type` |
+| `workflow.created_by` (an id) | `workflow.created_by.id` (and `.name`), or `None` |
+| A mock answering `/run-async` with `{"execution_id": ...}` | `/run`, with `{"id": ...}`; runs are listed at `/runs` as `{"runs": [...], "next_cursor": ...}` |
 
 ### Fixed
 
@@ -24,7 +43,7 @@ These need Lodol with the developer API's connections, Values, folders, Trash, c
 - **`approvals.answer` matches a button as Lodol does**, ignoring case and spacing, so `"Post  it"` is no longer refused before it's sent for a request whose button is `"Post it"`.
 - **`request()` sends dates and times as ISO 8601** in `params`, as the SDK does everywhere else, not with the space `str()` puts in a `datetime`.
 - **A `base_url` written `HTTP://…`** is reached directly, never through a proxy from the environment, as `http://` is.
-- **A delete that carries an idempotency key is retried** after passing trouble, as other writes with one are, now that Lodol takes keys on some deletes (a connection's, a folder's, a table row's). Deleting a workflow or a run still carries none, and is never sent twice.
+- **Deletes are retried.** Lodol now takes an idempotency key on every delete, so `workflows.delete` and `runs.delete` carry one, as the new deletes do, and are sent again after passing trouble like any other write, never deleting twice. They were never retried before.
 - **Two different `idempotency_key`s could name the same request.** A key with characters a header can't carry is sent percent-encoded, so `"é"` went as `%C3%A9`, the same as the key `"%C3%A9"` itself: the second call returned the first's run, or raised `UnprocessableEntityError`. A key that already reads like percent-encoding is now encoded too. Other keys are sent as before.
 - **An `idempotency_key` with a space at either end can be sent.** It failed with `APIConnectionError` ("Couldn't reach Lodol"), as a header can't begin or end with a space; those spaces are now encoded.
 - **`approvals.wait_for` looks for the request when it finds the run asking at its deadline.** With `timeout=0`, or when the check that found the run `awaiting_approval` came at the deadline, it raised `WaitTimeoutError` without looking for the request the run was waiting on.

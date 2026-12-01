@@ -45,7 +45,7 @@ def test_list_pending_by_default(client: Lodol, api: FakeAPI) -> None:
                         approvers=[{"type": "user", "email": "kim@acme.test"}],
                     )
                 ],
-                "next_before": None,
+                "next_cursor": None,
             },
         )
     )
@@ -54,7 +54,7 @@ def test_list_pending_by_default(client: Lodol, api: FakeAPI) -> None:
 
     assert api.sent() == ("GET", "/approvals", {"status": "pending", "limit": "100"})
     assert approval.id == "a1"
-    assert approval.kind == "approval"
+    assert approval.type == "approval"
     assert approval.pending
     assert approval.title == "Send the invoice?"
     assert approval.details == "Invoice #4471 for $1,250.10"
@@ -68,14 +68,14 @@ def test_list_pending_by_default(client: Lodol, api: FakeAPI) -> None:
 
 def test_list_pages_with_the_cursor_the_api_gives(client: Lodol, api: FakeAPI) -> None:
     api.queue(
-        respond(200, {"approvals": [approval_json(id="a2")], "next_before": "a2"}),
-        respond(200, {"approvals": [approval_json(id="a1")], "next_before": None}),
+        respond(200, {"approvals": [approval_json(id="a2")], "next_cursor": "c2"}),
+        respond(200, {"approvals": [approval_json(id="a1")], "next_cursor": None}),
     )
 
     ids = [approval.id for approval in client.approvals.list(status="all")]
 
     assert ids == ["a2", "a1"]
-    assert api.sent(1)[2] == {"status": "all", "limit": "100", "before": "a2"}
+    assert api.sent(1)[2] == {"status": "all", "limit": "100", "cursor": "c2"}
 
 
 def test_list_carries_on_past_a_page_the_key_cant_see(
@@ -84,15 +84,15 @@ def test_list_carries_on_past_a_page_the_key_cant_see(
     """Lodol leaves out requests from workflows the key's member can't see
     after reading a page, so a page can come back empty and not be the last."""
     api.queue(
-        respond(200, {"approvals": [approval_json(id="a4")], "next_before": "a3"}),
-        respond(200, {"approvals": [], "next_before": "a2"}),
-        respond(200, {"approvals": [approval_json(id="a1")], "next_before": None}),
+        respond(200, {"approvals": [approval_json(id="a4")], "next_cursor": "c3"}),
+        respond(200, {"approvals": [], "next_cursor": "c2"}),
+        respond(200, {"approvals": [approval_json(id="a1")], "next_cursor": None}),
     )
 
     ids = [approval.id for approval in client.approvals.list()]
 
     assert ids == ["a4", "a1"]
-    assert api.sent(2)[2]["before"] == "a2"
+    assert api.sent(2)[2]["cursor"] == "c2"
     assert len(api.requests) == 3
 
 
@@ -196,13 +196,13 @@ def test_approve(client: Lodol, api: FakeAPI) -> None:
 def test_reject_without_a_comment(client: Lodol, api: FakeAPI) -> None:
     api.queue(respond(200, approval_json(status="rejected")))
 
-    client.approvals.reject(Approval(id="a1", kind="approval", status="pending"))
+    client.approvals.reject(Approval(id="a1", type="approval", status="pending"))
 
     assert api.body() == {"decision": "rejected"}
 
 
 def test_reply(client: Lodol, api: FakeAPI) -> None:
-    api.queue(respond(200, approval_json(kind="reply", status="replied")))
+    api.queue(respond(200, approval_json(type="reply", status="replied")))
 
     client.approvals.reply("a1", "The PO number is 4471")
 
@@ -210,7 +210,7 @@ def test_reply(client: Lodol, api: FakeAPI) -> None:
 
 
 def test_a_reply_request_cant_be_approved(client: Lodol, api: FakeAPI) -> None:
-    request = Approval(id="a1", kind="reply", status="pending")
+    request = Approval(id="a1", type="reply", status="pending")
 
     with pytest.raises(ValueError, match=r"asks for a written reply.*approvals.reply"):
         client.approvals.approve(request)
@@ -219,7 +219,7 @@ def test_a_reply_request_cant_be_approved(client: Lodol, api: FakeAPI) -> None:
 
 
 def test_a_decision_request_cant_be_replied_to(client: Lodol, api: FakeAPI) -> None:
-    request = Approval(id="a1", kind="approval", status="pending")
+    request = Approval(id="a1", type="approval", status="pending")
 
     with pytest.raises(ValueError, match=r"asks for a decision.*approve\(\)"):
         client.approvals.reply(request, "Sure")
@@ -239,7 +239,7 @@ def test_a_request_with_buttons_of_its_own_is_read_with_them(
         respond(
             200,
             approval_json(
-                kind="reply",
+                type="reply",
                 buttons=["Post it", "Skip"],
                 written_answer="none",
                 draft="We fixed [3] bugs.",
@@ -256,10 +256,10 @@ def test_a_request_with_buttons_of_its_own_is_read_with_them(
     assert approval.timeout_answer == "Skip"
 
 
-def test_an_older_lodols_requests_read_with_the_buttons_their_kind_has(
+def test_a_request_that_lists_no_buttons_reads_with_its_types(
     client: Lodol, api: FakeAPI
 ) -> None:
-    api.queue(respond(200, approval_json()), respond(200, approval_json(kind="reply")))
+    api.queue(respond(200, approval_json()), respond(200, approval_json(type="reply")))
 
     approval = client.approvals.get("a1")
     question = client.approvals.get("a1")
@@ -278,7 +278,7 @@ def test_answer_presses_a_button_with_the_writing_and_the_text_as_changed(
         respond(
             200,
             approval_json(
-                kind="reply",
+                type="reply",
                 status="replied",
                 buttons=["Post it", "Skip"],
                 decision={
@@ -295,7 +295,7 @@ def test_answer_presses_a_button_with_the_writing_and_the_text_as_changed(
         )
     )
     request = Approval(
-        id="a1", kind="reply", status="pending", buttons=("Post it", "Skip")
+        id="a1", type="reply", status="pending", buttons=("Post it", "Skip")
     )
 
     answered = client.approvals.answer(
@@ -320,7 +320,7 @@ def test_an_approval_can_be_answered_with_its_buttons(
     api.queue(respond(200, approval_json(status="rejected")))
 
     client.approvals.answer(
-        Approval(id="a1", kind="approval", status="pending"), "Reject"
+        Approval(id="a1", type="approval", status="pending"), "Reject"
     )
 
     assert api.body() == {"answer": "Reject"}
@@ -330,7 +330,7 @@ def test_a_button_is_matched_as_lodol_matches_it(client: Lodol, api: FakeAPI) ->
     # Lodol pays no mind to case or spacing, so neither does the check before
     # sending; the label goes as given.
     api.queue(respond(200, approval_json(status="replied")))
-    request = Approval(id="a1", kind="reply", status="pending", buttons=("Post it",))
+    request = Approval(id="a1", type="reply", status="pending", buttons=("Post it",))
 
     client.approvals.answer(request, "  post   IT ")
 
@@ -340,8 +340,8 @@ def test_a_button_is_matched_as_lodol_matches_it(client: Lodol, api: FakeAPI) ->
 def test_answer_refuses_a_button_the_request_doesnt_have(
     client: Lodol, api: FakeAPI
 ) -> None:
-    request = Approval(id="a1", kind="reply", status="pending", buttons=("Submit",))
-    question = Approval(id="a1", kind="reply", status="pending")
+    request = Approval(id="a1", type="reply", status="pending", buttons=("Submit",))
+    question = Approval(id="a1", type="reply", status="pending")
 
     with pytest.raises(ValueError, match="isn't one of this request's buttons"):
         client.approvals.answer(request, "Approve")
@@ -354,7 +354,7 @@ def test_answer_refuses_a_button_the_request_doesnt_have(
 
 
 def test_a_request_with_buttons_is_pointed_to_answer(client: Lodol) -> None:
-    request = Approval(id="a1", kind="reply", status="pending", buttons=("Go",))
+    request = Approval(id="a1", type="reply", status="pending", buttons=("Go",))
 
     with pytest.raises(ValueError, match=r"approvals.answer"):
         client.approvals.approve(request)
@@ -412,43 +412,24 @@ def test_refusals_carry_the_servers_words(
 
 
 def test_list_one_runs_requests(client: Lodol, api: FakeAPI) -> None:
-    api.queue(respond(200, {"approvals": [approval_json()], "next_before": None}))
+    api.queue(respond(200, {"approvals": [approval_json()], "next_cursor": None}))
 
     (approval,) = client.approvals.list(run=Run(id="683b", status="awaiting_approval"))
 
     assert api.sent()[2] == {
         "status": "pending",
-        "execution_id": "683b",
+        "run_id": "683b",
         "limit": "100",
     }
     assert approval.run_id == "683b"
 
 
 def test_list_one_workflows_requests_of_any_status(client: Lodol, api: FakeAPI) -> None:
-    api.queue(respond(200, {"approvals": [approval_json()], "next_before": None}))
+    api.queue(respond(200, {"approvals": [approval_json()], "next_cursor": None}))
 
     list(client.approvals.list(workflow=Workflow(id="665f", name="x"), status="all"))
 
     assert api.sent()[2] == {"status": "all", "workflow_id": "665f", "limit": "100"}
-
-
-def test_an_older_lodol_that_lists_every_runs_requests(
-    client: Lodol, api: FakeAPI
-) -> None:
-    """It ignores the run asked for, so the SDK keeps only that run's. It
-    can't do the same for a workflow, which may be named by a version's id."""
-    page = {
-        "approvals": [
-            approval_json(id="a3", execution_id="684c"),
-            approval_json(id="a2", execution_id="683b"),
-            approval_json(id="a1", execution_id="684c", workflow_id="7a1c"),
-        ],
-        "next_before": None,
-    }
-    api.queue(respond(200, page), respond(200, page))
-
-    assert [a.id for a in client.approvals.list(run="683b")] == ["a2"]
-    assert len(list(client.approvals.list(workflow="v665f"))) == 3
 
 
 def test_a_filter_is_checked_before_anything_is_sent(
@@ -473,9 +454,9 @@ def test_a_filtered_list_says_what_it_is(client: Lodol) -> None:
 
 
 def asking(
-    *items: dict[str, object], next_before: str | None = None
+    *items: dict[str, object], next_cursor: str | None = None
 ) -> httpx2.Response:
-    return respond(200, {"approvals": list(items), "next_before": next_before})
+    return respond(200, {"approvals": list(items), "next_cursor": next_cursor})
 
 
 def test_wait_for_returns_the_request_once_the_run_asks(
@@ -491,13 +472,13 @@ def test_wait_for_returns_the_request_once_the_run_asks(
 
     assert approval is not None and approval.id == "a1" and approval.pending
     assert [api.sent(i)[1] for i in range(3)] == [
-        "/executions/683b",
-        "/executions/683b",
+        "/runs/683b",
+        "/runs/683b",
         "/approvals",
     ]
     assert api.sent(2)[2] == {
         "status": "pending",
-        "execution_id": "683b",
+        "run_id": "683b",
         "limit": "100",
     }
     # Checked as runs.wait checks; the run's requests looked for right after.
@@ -524,20 +505,21 @@ def test_wait_for_carries_on_until_the_next_request_is_there(
     assert clock.sleeps == [1.0, 1.5]
 
 
-def test_wait_for_keeps_to_the_runs_own_requests(
+def test_wait_for_looks_past_a_page_the_key_cant_see(
     client: Lodol, api: FakeAPI, clock: FakeClock
 ) -> None:
-    """An older Lodol lists every run's requests, a page at a time."""
+    """A page can come back empty, its requests left out, and not be the
+    last."""
     api.queue(
         respond(200, run_json(status="awaiting_approval")),
-        asking(approval_json(id="a9", execution_id="684c"), next_before="a9"),
-        asking(approval_json(id="a8", execution_id="683b")),
+        asking(next_cursor="c1"),
+        asking(approval_json(id="a8")),
     )
 
     approval = client.approvals.wait_for("683b")
 
     assert approval is not None and approval.id == "a8"
-    assert api.sent(2)[2]["before"] == "a9"
+    assert api.sent(2)[2]["cursor"] == "c1"
 
 
 def test_wait_for_a_run_that_succeeds_without_asking(
@@ -635,8 +617,8 @@ def test_wait_for_a_run_id_in_capitals(client: Lodol, api: FakeAPI) -> None:
     # Lodol reads a run's id whatever its case, and answers with it in
     # lower case.
     api.queue(
-        respond(200, run_json(execution_id="683b", status="awaiting_approval")),
-        asking(approval_json(execution_id="683b")),
+        respond(200, run_json(id="683b", status="awaiting_approval")),
+        asking(approval_json(run_id="683b")),
     )
 
     approval = client.approvals.wait_for("683B")
@@ -647,7 +629,7 @@ def test_wait_for_a_run_id_in_capitals(client: Lodol, api: FakeAPI) -> None:
 def test_list_one_runs_requests_by_an_id_in_capitals(
     client: Lodol, api: FakeAPI
 ) -> None:
-    api.queue(asking(approval_json(execution_id="683b")))
+    api.queue(asking(approval_json(run_id="683b")))
 
     assert [item.id for item in client.approvals.list(run="683B")] == ["a1"]
 
@@ -684,9 +666,9 @@ def test_wait_for_paces_every_request_to_the_allowance(
     api.queue(
         respond(200, run_json(status="running"), headers),
         respond(200, run_json(status="awaiting_approval"), headers),
-        respond(200, {"approvals": [], "next_before": None}, headers),
+        respond(200, {"approvals": [], "next_cursor": None}, headers),
         respond(200, run_json(status="awaiting_approval"), headers),
-        respond(200, {"approvals": [approval_json()], "next_before": None}, headers),
+        respond(200, {"approvals": [approval_json()], "next_cursor": None}, headers),
     )
 
     assert client.approvals.wait_for("683b") is not None
@@ -718,7 +700,7 @@ def test_wait_for_is_checked_before_anything_is_sent(
     client: Lodol, api: FakeAPI
 ) -> None:
     with pytest.raises(TypeError, match="Expected a run id or a Run, not Approval"):
-        client.approvals.wait_for(Approval(id="a1", kind="approval", status="pending"))  # type: ignore[arg-type]
+        client.approvals.wait_for(Approval(id="a1", type="approval", status="pending"))  # type: ignore[arg-type]
     with pytest.raises(ValueError, match="timeout must be 0 or more"):
         client.approvals.wait_for("683b", timeout=-1)
 
