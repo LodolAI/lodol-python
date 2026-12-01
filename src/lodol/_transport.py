@@ -15,6 +15,7 @@ import json
 import logging
 import os
 import random
+import re
 import ssl
 import time
 import uuid
@@ -142,22 +143,39 @@ def idempotency_key_for(action: str, key: str | None) -> str:
     return key
 
 
+# What a key sent percent-encoded leaves as it is: printable ASCII, except
+# "%" itself.
+_HEADER_SAFE = "".join(chr(c) for c in range(0x20, 0x7F) if c != 0x25)
+# A byte, percent-encoded. Every key that is encoded has one, and no key sent
+# as it is does, so the two can never meet.
+_PERCENT_ENCODED = re.compile(r"%[0-9A-Fa-f]{2}")
+
+
 def idempotency_key_header(key: object) -> str:
     """A caller's idempotency key, as it can travel in a header.
 
     Any text works: a key with characters a header can't carry (accents,
-    say) is percent-encoded, the same way every time, so the same key still
-    names the same request.
+    say, or a space at either end) is percent-encoded, the same way every
+    time, so the same key still names the same request. So is a key that
+    already reads like percent-encoding (``"%C3%A9"``), so that it can't be
+    taken for another key encoded (``"é"``): different keys never name the
+    same request.
     """
     if not isinstance(key, str):
         raise TypeError(f"idempotency_key must be text, not {type(key).__name__}")
     if not key.strip():
         raise ValueError("idempotency_key is empty")
     header = key
-    if not all(" " <= char <= "~" for char in key):
-        header = quote(
-            key, safe="".join(chr(c) for c in range(0x20, 0x7F) if c != 0x25)
-        )
+    if (
+        not all(" " <= char <= "~" for char in key)
+        or key != key.strip(" ")
+        or _PERCENT_ENCODED.search(key)
+    ):
+        header = quote(key, safe=_HEADER_SAFE)
+        # A header can't begin or end with a space.
+        body = header.strip(" ")
+        start = header.index(body)
+        header = "%20" * start + body + "%20" * (len(header) - start - len(body))
     if len(header) > constants.MAX_IDEMPOTENCY_KEY_LENGTH:
         raise ValueError(
             f"idempotency_key is {len(header)} characters; Lodol takes at most "

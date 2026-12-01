@@ -25,6 +25,10 @@ These need Lodol with the developer API's connections, Values, folders, Trash, c
 - **`request()` sends dates and times as ISO 8601** in `params`, as the SDK does everywhere else, not with the space `str()` puts in a `datetime`.
 - **A `base_url` written `HTTP://…`** is reached directly, never through a proxy from the environment, as `http://` is.
 - **A delete that carries an idempotency key is retried** after passing trouble, as other writes with one are, now that Lodol takes keys on some deletes (a connection's, a folder's, a table row's). Deleting a workflow or a run still carries none, and is never sent twice.
+- **Two different `idempotency_key`s could name the same request.** A key with characters a header can't carry is sent percent-encoded, so `"é"` went as `%C3%A9`, the same as the key `"%C3%A9"` itself: the second call returned the first's run, or raised `UnprocessableEntityError`. A key that already reads like percent-encoding is now encoded too. Other keys are sent as before.
+- **An `idempotency_key` with a space at either end can be sent.** It failed with `APIConnectionError` ("Couldn't reach Lodol"), as a header can't begin or end with a space; those spaces are now encoded.
+- **`approvals.wait_for` looks for the request when it finds the run asking at its deadline.** With `timeout=0`, or when the check that found the run `awaiting_approval` came at the deadline, it raised `WaitTimeoutError` without looking for the request the run was waiting on.
+- **A run's id in capitals works in `approvals.wait_for` and `approvals.list(run=...)`.** Lodol found the run's requests, but the SDK then left them all out, so `wait_for` never returned one.
 
 - **`trigger_paused` says whether the save turned the workflow off.** A workflow that's on stays on through a save by the member who turned it on, or one that only renames it, but Lodol answered `trigger_paused=True` for any workflow that was on. It now answers `True` only when the save turned it off, once Lodol has LodolAI/lodol#4995. The SDK passes the value through unchanged.
 

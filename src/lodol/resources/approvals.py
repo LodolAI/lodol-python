@@ -12,7 +12,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
 
-from lodol import constants
+from lodol import _transport, constants
 from lodol._transport import (
     APIRequest,
     APIResponse,
@@ -301,7 +301,13 @@ class WaitingForApproval(Waiting[Approval | None]):
     def _still_going(self, run: Run) -> float:
         if run.status == RunStatus.AWAITING_APPROVAL.value:
             self._looking = True
-            return self._before_deadline(self._paced(0.0))
+            delay = self._paced(0.0)
+            if self._deadline is None:
+                return delay
+            # The request it is waiting on is what the wait is for, so a run
+            # found asking still gets that one look, at the deadline at the
+            # latest, even once it has come (a timeout of 0).
+            return min(delay, max(0.0, self._deadline - _transport.monotonic()))
         return super()._still_going(run)
 
 
@@ -359,7 +365,12 @@ def _parse_page(
         # An older Lodol ignores the run asked for, and lists every run's. A
         # workflow it ignores too can't be told apart here: the request
         # names the workflow's id, and the filter may be a version's.
-        items = [item for item in items if item.run_id == run_id]
+        # Lodol reads an id whatever its case, and answers in lower case.
+        items = [
+            item
+            for item in items
+            if item.run_id is not None and item.run_id.lower() == run_id.lower()
+        ]
     next_before = body.get("next_before")
     return items, str(next_before) if next_before else None
 
