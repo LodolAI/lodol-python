@@ -14,7 +14,7 @@ from lodol import (
     APIResponseValidationError,
     BadRequestError,
     ConflictError,
-    DeletedRun,
+    Deleted,
     Lodol,
     NotFoundError,
     PermissionDeniedError,
@@ -30,8 +30,11 @@ from lodol import (
 from tests.conftest import FakeAPI, FakeClock, approval_json, respond, run_json
 
 
-def runs_page(*ids: str) -> dict[str, list[dict[str, object]]]:
-    return {"executions": [run_json(execution_id=i, status="success") for i in ids]}
+def runs_page(*ids: str, next_cursor: str | None = None) -> dict[str, object]:
+    return {
+        "runs": [run_json(id=i, status="success") for i in ids],
+        "next_cursor": next_cursor,
+    }
 
 
 # ── Listing ──────────────────────────────────────────────────────────────
@@ -46,30 +49,28 @@ def test_list_fetches_only_as_far_as_you_go(client: Lodol, api: FakeAPI) -> None
     first = next(iter(runs))
 
     assert first.id == "r0"
-    assert api.sent() == ("GET", "/executions", {"limit": "100"})
+    assert api.sent() == ("GET", "/runs", {"limit": "100"})
 
 
 def test_list_pages_through_everything(client: Lodol, api: FakeAPI) -> None:
     api.queue(
-        respond(200, runs_page(*[f"r{i}" for i in range(100)])),
+        respond(200, runs_page(*[f"r{i}" for i in range(100)], next_cursor="c1")),
         respond(200, runs_page("r100", "r101")),
     )
 
     ids = [run.id for run in client.runs.list()]
 
     assert ids == [f"r{i}" for i in range(102)]
-    # The next page starts after the last run of the one before.
-    assert api.sent(1)[2] == {"limit": "100", "after": "r99"}
+    # The next page is the one the cursor names.
+    assert api.sent(1)[2] == {"limit": "100", "cursor": "c1"}
     assert len(api.requests) == 2
 
 
-def test_list_stops_at_an_empty_page(client: Lodol, api: FakeAPI) -> None:
-    api.queue(
-        respond(200, runs_page(*[f"r{i}" for i in range(100)])),
-        respond(200, runs_page()),
-    )
+def test_list_stops_where_the_api_gives_no_cursor(client: Lodol, api: FakeAPI) -> None:
+    api.queue(respond(200, runs_page(*[f"r{i}" for i in range(100)])))
 
     assert len(list(client.runs.list())) == 100
+    assert len(api.requests) == 1
 
 
 def test_list_with_a_limit_asks_for_no_more(client: Lodol, api: FakeAPI) -> None:
@@ -78,20 +79,20 @@ def test_list_with_a_limit_asks_for_no_more(client: Lodol, api: FakeAPI) -> None
     runs = list(client.runs.list(limit=3))
 
     assert [run.id for run in runs] == ["r1", "r2", "r3"]
-    assert api.sent() == ("GET", "/executions", {"limit": "3"})
+    assert api.sent() == ("GET", "/runs", {"limit": "3"})
     assert len(api.requests) == 1
 
 
 def test_a_limit_over_a_page_spans_pages(client: Lodol, api: FakeAPI) -> None:
     api.queue(
-        respond(200, runs_page(*[f"r{i}" for i in range(100)])),
-        respond(200, runs_page(*[f"r{i}" for i in range(100, 150)])),
+        respond(200, runs_page(*[f"r{i}" for i in range(100)], next_cursor="c1")),
+        respond(200, runs_page(*[f"r{i}" for i in range(100, 150)], next_cursor="c2")),
     )
 
     runs = list(client.runs.list(limit=150))
 
     assert len(runs) == 150
-    assert api.sent(1)[2] == {"limit": "50", "after": "r99"}
+    assert api.sent(1)[2] == {"limit": "50", "cursor": "c1"}
 
 
 def test_list_one_workflows_runs(client: Lodol, api: FakeAPI) -> None:
@@ -112,7 +113,7 @@ def test_list_failed_runs_since_a_date(client: Lodol, api: FakeAPI) -> None:
 
 def test_list_by_several_statuses_on_every_page(client: Lodol, api: FakeAPI) -> None:
     api.queue(
-        respond(200, runs_page(*[f"r{i}" for i in range(100)])),
+        respond(200, runs_page(*[f"r{i}" for i in range(100)], next_cursor="c1")),
         respond(200, runs_page("r100")),
     )
 
@@ -125,7 +126,7 @@ def test_list_by_several_statuses_on_every_page(client: Lodol, api: FakeAPI) -> 
         # Repeated, once each, as the API takes several.
         assert request.url.params.get_list("status") == ["failed", "stopped"]
         assert request.url.params["search"] == "Acme"
-    assert api.requests[1].url.params["after"] == "r99"
+    assert api.requests[1].url.params["cursor"] == "c1"
 
 
 def test_a_status_given_as_a_runstatus(client: Lodol, api: FakeAPI) -> None:
@@ -252,7 +253,7 @@ def test_list_parses_runs(client: Lodol, api: FakeAPI) -> None:
         respond(
             200,
             {
-                "executions": [
+                "runs": [
                     run_json(
                         version_id="6683",
                         workflow_name="Monthly report",
@@ -294,7 +295,7 @@ def test_get(client: Lodol, api: FakeAPI) -> None:
 
     run = client.runs.get("683b")
 
-    assert api.sent() == ("GET", "/executions/683b", {})
+    assert api.sent() == ("GET", "/runs/683b", {})
     assert run.status == RunStatus.RUNNING
     assert run.steps is None
 
@@ -624,7 +625,7 @@ def test_stop_returns_the_whole_run(client: Lodol, api: FakeAPI) -> None:
 
     run = client.runs.stop("683b")
 
-    assert api.sent() == ("POST", "/executions/683b/stop", {})
+    assert api.sent() == ("POST", "/runs/683b/stop", {})
     assert api.last.headers["Idempotency-Key"].startswith("lodol-run-stop-")
     assert run.status == RunStatus.STOPPING and not run.finished
     assert (run.workflow_id, run.version_id) == ("665f", "6683")
@@ -635,7 +636,7 @@ def test_stop_returns_the_whole_run(client: Lodol, api: FakeAPI) -> None:
 
 def test_stop_on_an_older_lodol(client: Lodol, api: FakeAPI) -> None:
     """Which answered with only the run's id and status."""
-    api.queue(respond(200, {"execution_id": "683b", "status": "stopping"}))
+    api.queue(respond(200, {"id": "683b", "status": "stopping"}))
 
     run = client.runs.stop("683b")
 
@@ -661,7 +662,7 @@ def test_stopping_a_run_that_already_finished_returns_it(
     run = client.runs.stop("683b")
 
     assert run.succeeded
-    assert api.sent(1)[0:2] == ("GET", "/executions/683b")
+    assert api.sent(1)[0:2] == ("GET", "/runs/683b")
 
 
 def test_stop_raises_other_refusals(client: Lodol, api: FakeAPI) -> None:
@@ -685,16 +686,16 @@ def test_delete(client: Lodol, api: FakeAPI) -> None:
     api.queue(
         respond(
             200,
-            {"execution_id": "683b", "deleted": True, "started_runs_deleted": 2},
+            {"id": "683b", "deleted": True, "restorable_until": None},
         )
     )
 
     deleted = client.runs.delete(Run.from_api(run_json(status="success")))
 
-    assert deleted == DeletedRun(id="683b", started_runs_deleted=2)
-    assert api.sent() == ("DELETE", "/executions/683b", {})
-    # The API takes no key here: a second delete would just say it's gone.
-    assert "Idempotency-Key" not in api.last.headers
+    assert deleted == Deleted(id="683b")
+    assert api.sent() == ("DELETE", "/runs/683b", {})
+    # Keyed, so a retry can't delete twice.
+    assert api.last.headers["Idempotency-Key"].startswith("lodol-run-delete-")
     assert api.body() is None
 
 
@@ -746,7 +747,7 @@ def test_delete_refusals_carry_the_servers_words(
 
 def retry_json(**fields: object) -> dict[str, object]:
     return {
-        "execution_id": "684c",
+        "id": "684c",
         "retry_of": "683b",
         "workflow_id": "665f",
         "version_id": "6683",
@@ -764,7 +765,7 @@ def test_retry_picks_up_at_the_failed_step(client: Lodol, api: FakeAPI) -> None:
 
     retry = client.runs.retry("683b")
 
-    assert api.sent() == ("POST", "/executions/683b/retry", {})
+    assert api.sent() == ("POST", "/runs/683b/retry", {})
     assert api.body() == {"from": "failed_step"}
     assert api.last.headers["Idempotency-Key"].startswith("lodol-run-retry-")
     assert retry.id == "684c" and retry.retry_of == "683b"
@@ -817,19 +818,19 @@ def test_a_retry_is_sent_again_with_the_same_key(
 def test_retry_and_wait(client: Lodol, api: FakeAPI, clock: FakeClock) -> None:
     api.queue(
         respond(202, retry_json()),
-        respond(200, run_json(execution_id="684c", status="running")),
-        respond(200, run_json(execution_id="684c", status="success")),
-        respond(200, run_json(execution_id="684c", status="success", steps=[])),
+        respond(200, run_json(id="684c", status="running")),
+        respond(200, run_json(id="684c", status="success")),
+        respond(200, run_json(id="684c", status="success", steps=[])),
     )
 
     retry = client.runs.retry("683b", wait=True, timeout=600)
 
     assert retry.succeeded and retry.steps == []
     assert [api.sent(i)[1] for i in range(4)] == [
-        "/executions/683b/retry",
-        "/executions/684c",
-        "/executions/684c",
-        "/executions/684c",
+        "/runs/683b/retry",
+        "/runs/684c",
+        "/runs/684c",
+        "/runs/684c",
     ]
     # A retry just queued isn't checked at once.
     assert clock.sleeps == [1.0, 1.5]
@@ -838,7 +839,7 @@ def test_retry_and_wait(client: Lodol, api: FakeAPI, clock: FakeClock) -> None:
 def test_a_retry_that_fails_again_raises(
     client: Lodol, api: FakeAPI, clock: FakeClock
 ) -> None:
-    failed = run_json(execution_id="684c", status="failed", error="Sheet not found")
+    failed = run_json(id="684c", status="failed", error="Sheet not found")
     api.queue(respond(202, retry_json()), respond(200, failed), respond(200, failed))
 
     with pytest.raises(RunFailedError, match="Run 684c failed: Sheet not found"):
@@ -1154,19 +1155,18 @@ def test_a_page_longer_than_asked_for_is_cut_to_size(
     client: Lodol, api: FakeAPI
 ) -> None:
     api.queue(
-        respond(200, runs_page(*[f"r{i}" for i in range(150)])),
+        respond(200, runs_page(*[f"r{i}" for i in range(150)], next_cursor="c1")),
         respond(200, runs_page()),
     )
 
     ids = [run.id for run in client.runs.list()]
 
-    # Nothing skipped: the next page starts after the last run yielded.
     assert ids == [f"r{i}" for i in range(100)]
-    assert api.sent(1)[2]["after"] == "r99"
+    assert api.sent(1)[2]["cursor"] == "c1"
 
 
 def test_a_page_that_repeats_is_refused(client: Lodol, api: FakeAPI) -> None:
-    page = {"approvals": [approval_json(id="a1")], "next_before": "a1"}
+    page = {"approvals": [approval_json(id="a1")], "next_cursor": "a1"}
     api.queue(respond(200, page), respond(200, page))
 
     with pytest.raises(APIResponseValidationError, match="page after 'a1' again"):

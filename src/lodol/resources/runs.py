@@ -14,7 +14,6 @@ from lodol._transport import (
     APIRequest,
     APIResponse,
     BaseClient,
-    expect_list,
     expect_object,
     idempotency_key_for,
     new_idempotency_key,
@@ -30,9 +29,9 @@ from lodol.exceptions import (
     RunFailedError,
     WaitTimeoutError,
 )
-from lodol.models import DeletedRun, Run, RunStatus, StepStatus, Workflow
+from lodol.models import Deleted, Run, RunStatus, StepStatus, Workflow
 from lodol.pagination import AsyncPaginator, Paginator, check_limit
-from lodol.resources._common import object_id
+from lodol.resources._common import list_request, object_id, parse_page
 
 if TYPE_CHECKING:  # pragma: no cover - only for type hints
     from lodol.client import AsyncLodol, Lodol
@@ -108,7 +107,7 @@ class Runs:
 
         def fetch_page(cursor: str | None, size: int) -> tuple[list[Run], str | None]:
             response = self._client._send(_list_request(filters, cursor, size))
-            return _parse_page(response, size)
+            return _parse_page(response)
 
         return Paginator(fetch_page, limit=limit, noun="runs")
 
@@ -159,15 +158,15 @@ class Runs:
             return self.get(run_id)
         return parse_run(response)
 
-    def delete(self, run: RunRef) -> DeletedRun:
+    def delete(self, run: RunRef) -> Deleted:
         """Delete a finished run, and the runs it started. This can't be undone.
 
         The runs it started (its trigger's, or the workflows it called) go
         with it, as when it is deleted in the app. A run still going is
         refused with ``ConflictError`` (code ``"run_not_finished"``): stop it,
         or wait for it, first. Needs a key with the ``executions:delete``
-        scope, made by a member allowed to delete runs. Never retried: if the
-        request times out, check with ``runs.get`` before trying again.
+        scope, made by a member allowed to delete runs. A retried request
+        never deletes it twice.
         """
         response = self._client._send(_delete_request(object_id(run, Run, "run")))
         return _parse_deleted(response)
@@ -249,7 +248,7 @@ class AsyncRuns:
             cursor: str | None, size: int
         ) -> tuple[list[Run], str | None]:
             response = await self._client._send(_list_request(filters, cursor, size))
-            return _parse_page(response, size)
+            return _parse_page(response)
 
         return AsyncPaginator(fetch_page, limit=limit, noun="runs")
 
@@ -300,15 +299,15 @@ class AsyncRuns:
             return await self.get(run_id)
         return parse_run(response)
 
-    async def delete(self, run: RunRef) -> DeletedRun:
+    async def delete(self, run: RunRef) -> Deleted:
         """Delete a finished run, and the runs it started. This can't be undone.
 
         The runs it started (its trigger's, or the workflows it called) go
         with it, as when it is deleted in the app. A run still going is
         refused with ``ConflictError`` (code ``"run_not_finished"``): stop it,
         or wait for it, first. Needs a key with the ``executions:delete``
-        scope, made by a member allowed to delete runs. Never retried: if the
-        request times out, check with ``runs.get`` before trying again.
+        scope, made by a member allowed to delete runs. A retried request
+        never deletes it twice.
         """
         response = await self._client._send(_delete_request(object_id(run, Run, "run")))
         return _parse_deleted(response)
@@ -779,42 +778,29 @@ def _as_utc(value: dt.date) -> dt.datetime:
 
 
 def _list_request(filters: Filters, cursor: str | None, size: int) -> APIRequest:
-    params: Filters = {"limit": str(size), **filters}
-    if cursor is not None:
-        params["after"] = cursor
-    return APIRequest("GET", "/executions", params=params)
+    return list_request("/runs", filters, cursor, size)
 
 
-def _parse_page(response: APIResponse, size: int) -> tuple[list[Run], str | None]:
-    body = expect_object(response, "GET /executions")
-    runs = [
-        Run.from_api(item)
-        for item in expect_list(
-            body.get("executions"), "GET /executions field 'executions'", response
-        )
-    ][:size]
-    # The API doesn't say whether there is more. A full page may have more
-    # after it: the next page starts after its last run.
-    more = len(runs) >= size and bool(runs[-1].id)
-    return runs, runs[-1].id if more else None
+def _parse_page(response: APIResponse) -> tuple[list[Run], str | None]:
+    return parse_page(response, "GET /runs", "runs", Run.from_api)
 
 
 def _get_request(run_id: str, include_steps: bool) -> APIRequest:
     return APIRequest(
         "GET",
-        f"/executions/{path_id(run_id)}",
+        f"/runs/{path_id(run_id)}",
         params={"include_step_results": "true"} if include_steps else None,
     )
 
 
 def parse_run(response: APIResponse) -> Run:
-    return Run.from_api(expect_object(response, "/executions/{execution_id}"))
+    return Run.from_api(expect_object(response, "/runs/{id}"))
 
 
 def _stop_request(run_id: str) -> APIRequest:
     return APIRequest(
         "POST",
-        f"/executions/{path_id(run_id)}/stop",
+        f"/runs/{path_id(run_id)}/stop",
         idempotency_key=new_idempotency_key("run-stop"),
     )
 
@@ -830,28 +816,28 @@ def _retry_request(
     check_wait_options(wait, timeout)
     return APIRequest(
         "POST",
-        f"/executions/{path_id(run_id)}/retry",
+        f"/runs/{path_id(run_id)}/retry",
         body={"from": "start" if from_start else "failed_step"},
         idempotency_key=idempotency_key_for("run-retry", idempotency_key),
     )
 
 
 def _parse_retry(response: APIResponse) -> Run:
-    return Run.from_api(
-        expect_object(response, "POST /executions/{execution_id}/retry")
-    )
+    return Run.from_api(expect_object(response, "POST /runs/{id}/retry"))
 
 
 def _delete_request(run_id: str) -> APIRequest:
-    # No Idempotency-Key: the API doesn't take one here, so a delete is
-    # never sent twice (a second one would say the run is gone).
-    return APIRequest("DELETE", f"/executions/{path_id(run_id)}")
-
-
-def _parse_deleted(response: APIResponse) -> DeletedRun:
-    return DeletedRun.from_api(
-        expect_object(response, "DELETE /executions/{execution_id}")
+    # Keyed, so a retry replays the first answer rather than reporting the
+    # run gone.
+    return APIRequest(
+        "DELETE",
+        f"/runs/{path_id(run_id)}",
+        idempotency_key=new_idempotency_key("run-delete"),
     )
+
+
+def _parse_deleted(response: APIResponse) -> Deleted:
+    return Deleted.from_api(expect_object(response, "DELETE /runs/{id}"))
 
 
 def _already_finished(error: BadRequestError) -> bool:

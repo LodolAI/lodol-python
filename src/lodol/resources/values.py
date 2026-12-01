@@ -3,7 +3,7 @@
 
 A key reaches the Values the member who made it may see, and changes them
 under the same rules as in Lodol. Reading needs the ``values:read`` scope,
-changing ``values:write``.
+changing ``values:write``, and deleting ``values:delete``.
 """
 
 from __future__ import annotations
@@ -14,14 +14,13 @@ from lodol._transport import (
     APIRequest,
     APIResponse,
     encode_json,
-    expect_list,
     expect_object,
     new_idempotency_key,
     path_id,
 )
-from lodol.models import TableRow, Value
+from lodol.models import Deleted, TableRow, Value
 from lodol.pagination import AsyncPaginator, Paginator, check_limit
-from lodol.resources._common import object_id, offset_cursor, text
+from lodol.resources._common import list_request, object_id, parse_page, text
 from lodol.resources.workflows import WorkflowRef, _workflow_id
 
 if TYPE_CHECKING:  # pragma: no cover - only for type hints
@@ -29,9 +28,6 @@ if TYPE_CHECKING:  # pragma: no cover - only for type hints
 
 ValueRef = str | Value
 Workflows = Sequence[WorkflowRef] | Literal["all"]
-
-# The most rows Lodol returns at once.
-_MAX_ROWS = 500
 
 
 class Values:
@@ -44,9 +40,9 @@ class Values:
         self, *, search: str | None = None, limit: int | None = None
     ) -> Paginator[Value]:
         """The workspace's Values the key's member may see, by name:
-        those whose name contains ``search``, if given. Listed Values carry a
-        ``preview`` of what they hold, and a table its ``columns`` and
-        ``row_count``; ``values.get`` has the rest. Loop over the result;
+        those whose name contains ``search``, if given. A listed table has
+        its ``columns`` and ``row_count``; a single value's ``value`` is
+        left out (``values.get`` has it). Secrets aren't listed. Loop over the result;
         pages are fetched as you go, and ``limit`` stops after that many.
         """
         query = None if search is None else text(search, "search").strip()
@@ -67,15 +63,18 @@ class Values:
         def fetch_page(
             cursor: str | None, size: int
         ) -> tuple[list[TableRow], str | None]:
-            request = _get_request(table_id, int(cursor or 0), size)
+            request = list_request(
+                f"/values/{path_id(table_id)}/rows", {}, cursor, size
+            )
             return _parse_rows(self._client._send(request))
 
         return Paginator(fetch_page, limit=limit, noun="rows", order="in order")
 
     def get(self, value: ValueRef) -> Value:
-        """A Value, with what it holds: ``value``, or a table's first 100
-        ``rows`` (``values.rows`` loops over all of them)."""
-        response = self._client._send(_get_request(value, 0, None))
+        """A Value, with what it holds: a single value's ``value``, or a
+        table's ``columns`` and ``row_count`` (``values.rows`` lists its
+        rows)."""
+        response = self._client._send(_get_request(value))
         return _parse_one(response)
 
     def create(
@@ -132,29 +131,36 @@ class Values:
         """Add rows after a table's others, in order: each a dict of column
         to cell, such as ``{"Name": "Ada", "Paid": True}``. A column the
         table doesn't have yet is added. Up to 50 at a time. The table comes
-        back with its ``columns`` and ``row_count``, without its rows; a
-        retried request never adds them twice."""
+        back with its ``columns`` and ``row_count``; a retried request never
+        adds them twice."""
         response = self._client._send(_add_rows_request(table, rows))
         return _parse_one(response)
 
     def replace_row(
         self, table: ValueRef, row: TableRow, new: Mapping[str, Any]
-    ) -> Value:
+    ) -> TableRow:
         """Replace one row of a table with ``new``. ``row`` is the row as
-        ``values.get`` or ``values.rows`` gave it: if someone has changed it
+        ``values.rows`` gave it: if someone has changed it
         since, it is left as it is: ``ConflictError`` with code
-        ``"row_changed"``, so read the table again. The table comes back
-        without its rows."""
+        ``"row_changed"``, so read the table again. Returns the row as it
+        now is."""
         response = self._client._send(_replace_row_request(table, row, new))
-        return _parse_one(response)
+        return _parse_row(response)
 
-    def remove_row(self, table: ValueRef, row: TableRow) -> Value:
-        """Remove one row of a table, given as ``values.get`` or
-        ``values.rows`` gave it. The rows after it move up. A row someone
+    def remove_row(self, table: ValueRef, row: TableRow) -> None:
+        """Remove one row of a table, given as ``values.rows``
+        gave it. The rows after it move up. A row someone
         has changed since is left: ``ConflictError`` with code
-        ``"row_changed"``. The table comes back without its rows."""
+        ``"row_changed"``."""
         response = self._client._send(_remove_row_request(table, row))
-        return _parse_one(response)
+        expect_object(response, "DELETE /values/{id}/rows/{index}")
+
+    def delete(self, value: ValueRef) -> Deleted:
+        """Delete a Value, for good: it can't be restored. Needs a key with the
+        ``values:delete`` scope, which isn't ticked by default. A retried
+        request never deletes twice."""
+        response = self._client._send(_delete_request(value))
+        return Deleted.from_api(expect_object(response, "DELETE /values/{id}"))
 
 
 class AsyncValues:
@@ -167,9 +173,9 @@ class AsyncValues:
         self, *, search: str | None = None, limit: int | None = None
     ) -> AsyncPaginator[Value]:
         """The workspace's Values the key's member may see, by name:
-        those whose name contains ``search``, if given. Listed Values carry a
-        ``preview`` of what they hold, and a table its ``columns`` and
-        ``row_count``; ``values.get`` has the rest. Loop over the result with ``async for``;
+        those whose name contains ``search``, if given. A listed table has
+        its ``columns`` and ``row_count``; a single value's ``value`` is
+        left out (``values.get`` has it). Secrets aren't listed. Loop over the result with ``async for``;
         pages are fetched as you go, and ``limit`` stops after that many.
         """
         query = None if search is None else text(search, "search").strip()
@@ -194,15 +200,18 @@ class AsyncValues:
         async def fetch_page(
             cursor: str | None, size: int
         ) -> tuple[list[TableRow], str | None]:
-            request = _get_request(table_id, int(cursor or 0), size)
+            request = list_request(
+                f"/values/{path_id(table_id)}/rows", {}, cursor, size
+            )
             return _parse_rows(await self._client._send(request))
 
         return AsyncPaginator(fetch_page, limit=limit, noun="rows", order="in order")
 
     async def get(self, value: ValueRef) -> Value:
-        """A Value, with what it holds: ``value``, or a table's first 100
-        ``rows`` (``values.rows`` loops over all of them)."""
-        response = await self._client._send(_get_request(value, 0, None))
+        """A Value, with what it holds: a single value's ``value``, or a
+        table's ``columns`` and ``row_count`` (``values.rows`` lists its
+        rows)."""
+        response = await self._client._send(_get_request(value))
         return _parse_one(response)
 
     async def create(
@@ -261,29 +270,36 @@ class AsyncValues:
         """Add rows after a table's others, in order: each a dict of column
         to cell, such as ``{"Name": "Ada", "Paid": True}``. A column the
         table doesn't have yet is added. Up to 50 at a time. The table comes
-        back with its ``columns`` and ``row_count``, without its rows; a
-        retried request never adds them twice."""
+        back with its ``columns`` and ``row_count``; a retried request never
+        adds them twice."""
         response = await self._client._send(_add_rows_request(table, rows))
         return _parse_one(response)
 
     async def replace_row(
         self, table: ValueRef, row: TableRow, new: Mapping[str, Any]
-    ) -> Value:
+    ) -> TableRow:
         """Replace one row of a table with ``new``. ``row`` is the row as
-        ``values.get`` or ``values.rows`` gave it: if someone has changed it
+        ``values.rows`` gave it: if someone has changed it
         since, it is left as it is: ``ConflictError`` with code
-        ``"row_changed"``, so read the table again. The table comes back
-        without its rows."""
+        ``"row_changed"``, so read the table again. Returns the row as it
+        now is."""
         response = await self._client._send(_replace_row_request(table, row, new))
-        return _parse_one(response)
+        return _parse_row(response)
 
-    async def remove_row(self, table: ValueRef, row: TableRow) -> Value:
-        """Remove one row of a table, given as ``values.get`` or
-        ``values.rows`` gave it. The rows after it move up. A row someone
+    async def remove_row(self, table: ValueRef, row: TableRow) -> None:
+        """Remove one row of a table, given as ``values.rows``
+        gave it. The rows after it move up. A row someone
         has changed since is left: ``ConflictError`` with code
-        ``"row_changed"``. The table comes back without its rows."""
+        ``"row_changed"``."""
         response = await self._client._send(_remove_row_request(table, row))
-        return _parse_one(response)
+        expect_object(response, "DELETE /values/{id}/rows/{index}")
+
+    async def delete(self, value: ValueRef) -> Deleted:
+        """Delete a Value, for good: it can't be restored. Needs a key with the
+        ``values:delete`` scope, which isn't ticked by default. A retried
+        request never deletes twice."""
+        response = await self._client._send(_delete_request(value))
+        return Deleted.from_api(expect_object(response, "DELETE /values/{id}"))
 
 
 def _value_id(value: ValueRef) -> str:
@@ -295,25 +311,16 @@ def _path(value: ValueRef, *rest: str) -> str:
 
 
 def _list_request(query: str | None, cursor: str | None, size: int) -> APIRequest:
-    params = {"limit": str(size), "offset": cursor or "0"}
-    if query:
-        params["query"] = query
-    return APIRequest("GET", "/values", params=params)
+    filters = {"search": query} if query else {}
+    return list_request("/values", filters, cursor, size)
 
 
 def _parse_page(response: APIResponse) -> tuple[list[Value], str | None]:
-    body = expect_object(response, "GET /values")
-    items = expect_list(body.get("values"), "GET /values field 'values'", response)
-    return [Value.from_api(item) for item in items], offset_cursor(body)
+    return parse_page(response, "GET /values", "values", Value.from_api)
 
 
-def _get_request(value: ValueRef, first_row: int, rows: int | None) -> APIRequest:
-    params: dict[str, str] = {}
-    if first_row:
-        params["row_offset"] = str(first_row)
-    if rows is not None:
-        params["row_limit"] = str(min(rows, _MAX_ROWS))
-    return APIRequest("GET", _path(value), params=params or None)
+def _get_request(value: ValueRef) -> APIRequest:
+    return APIRequest("GET", _path(value))
 
 
 def _parse_one(response: APIResponse) -> Value:
@@ -321,12 +328,19 @@ def _parse_one(response: APIResponse) -> Value:
 
 
 def _parse_rows(response: APIResponse) -> tuple[list[TableRow], str | None]:
-    value = _parse_one(response)
-    if value.rows is None:
-        raise ValueError(f"'{value.name}' isn't a table, so it has no rows")
-    next_row = value.raw.get("next_row_offset")
-    more = isinstance(next_row, int) and not isinstance(next_row, bool)
-    return value.rows, str(next_row) if more else None
+    return parse_page(response, "GET /values/{id}/rows", "rows", TableRow.from_api)
+
+
+def _parse_row(response: APIResponse) -> TableRow:
+    return TableRow.from_api(expect_object(response, "PUT /values/{id}/rows/{index}"))
+
+
+def _delete_request(value: ValueRef) -> APIRequest:
+    return APIRequest(
+        "DELETE",
+        _path(value),
+        idempotency_key=new_idempotency_key("value-delete"),
+    )
 
 
 def _content(value: Any, name: str) -> Any:
@@ -427,7 +441,7 @@ def _row(row: Mapping[str, Any], name: str) -> dict[str, Any]:
 def _table_row(row: TableRow) -> TableRow:
     if not isinstance(row, TableRow):
         raise TypeError(
-            "row must be the TableRow values.get or values.rows gave, not "
+            "row must be the TableRow values.rows gave, not "
             f"{type(row).__name__}, so a row changed since can be told apart"
         )
     return row
@@ -453,7 +467,7 @@ def _replace_row_request(
     return APIRequest(
         "PUT",
         _path(table, "rows", str(current.index)),
-        body={"current": current.row, "row": _row(new, "new")},
+        body={"current": current.data, "row": _row(new, "new")},
         idempotency_key=new_idempotency_key("value-replace-row"),
     )
 
@@ -465,6 +479,6 @@ def _remove_row_request(table: ValueRef, row: TableRow) -> APIRequest:
     return APIRequest(
         "DELETE",
         _path(table, "rows", str(current.index)),
-        body={"current": current.row},
+        body={"current": current.data},
         idempotency_key=new_idempotency_key("value-remove-row"),
     )

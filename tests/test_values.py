@@ -6,75 +6,74 @@ from collections.abc import Callable
 
 import pytest
 
-from lodol import ConflictError, Lodol, TableRow, Value, Workflow
+from lodol import ConflictError, Deleted, Lodol, TableRow, Value, Workflow
 from tests.conftest import FakeAPI, FakeClock, respond
 
 TABLE = {
-    "value_id": "6a1f",
+    "id": "6a1f",
     "name": "price_list",
-    "kind": "table",
+    "type": "table",
     "applies_to": "all_workflows",
+    "workflows": [],
     "workflows_can_change": False,
-    "row_count": 3,
+    "updated_at": None,
     "columns": ["item", "price"],
+    "row_count": 3,
+}
+COUNT = {
+    "id": "6a20",
+    "name": "count",
+    "type": "number",
+    "applies_to": "chosen_workflows",
+    "workflows": [{"id": "665f", "name": "Monthly report"}],
+    "workflows_can_change": True,
+    "updated_at": "2026-10-28T09:00:00+00:00",
+    "value": 3,
 }
 
 
-def test_list_pages_by_offset(client: Lodol, api: FakeAPI) -> None:
-    count = {"value_id": "6a20", "name": "count", "kind": "number", "preview": "3"}
-    secret = {"name": "stripe_key", "kind": "secret"}
+def test_list(client: Lodol, api: FakeAPI) -> None:
+    listed = {k: v for k, v in COUNT.items() if k != "value"}
     api.queue(
-        respond(200, {"values": [count, secret], "next_offset": 2}),
-        respond(200, {"values": [TABLE]}),
+        respond(200, {"values": [listed], "next_cursor": "1"}),
+        respond(200, {"values": [TABLE], "next_cursor": None}),
     )
 
     values = list(client.values.list(search="c"))
 
-    assert api.sent(0) == (
-        "GET",
-        "/values",
-        {"limit": "100", "offset": "0", "query": "c"},
-    )
-    assert api.sent(1)[2]["offset"] == "2"
-    assert [v.name for v in values] == ["count", "stripe_key", "price_list"]
-    assert values[0].preview == "3" and values[0].value is None
-    # A secret is listed by name alone.
-    assert values[1].id == "" and values[1].kind == "secret"
-    assert values[2].is_table and values[2].row_count == 3 and values[2].rows is None
+    assert api.sent(0) == ("GET", "/values", {"search": "c", "limit": "100"})
+    assert api.sent(1)[2]["cursor"] == "1"
+    assert [v.name for v in values] == ["count", "price_list"]
+    assert values[0].value is None and values[0].workflow_ids == ["665f"]
+    assert values[1].is_table and values[1].row_count == 3
     assert "by name" in repr(client.values.list())
 
 
-def test_get_a_table(client: Lodol, api: FakeAPI) -> None:
-    rows = [{"index": 0, "row": {"item": "tea", "price": 4}}]
-    api.queue(respond(200, {**TABLE, "rows": rows, "next_row_offset": 1}))
+def test_get(client: Lodol, api: FakeAPI) -> None:
+    api.queue(respond(200, COUNT))
 
-    table = client.values.get("6a1f")
+    count = client.values.get("6a20")
 
-    assert api.sent() == ("GET", "/values/6a1f", {})
-    assert table.rows == [TableRow(index=0, row={"item": "tea", "price": 4})]
+    assert api.sent() == ("GET", "/values/6a20", {})
+    assert count.value == 3 and count.type == "number" and not count.is_table
 
 
-def test_rows_go_through_every_page(client: Lodol, api: FakeAPI) -> None:
-    def page(first: int, last: int, more: bool) -> dict[str, object]:
-        rows = [{"index": i, "row": {"n": i}} for i in range(first, last)]
-        return {**TABLE, "rows": rows, **({"next_row_offset": last} if more else {})}
+def test_rows(client: Lodol, api: FakeAPI) -> None:
+    def page(first: int, last: int, cursor: str | None) -> dict[str, object]:
+        rows = [{"index": i, "data": {"n": i}} for i in range(first, last)]
+        return {"rows": rows, "next_cursor": cursor}
 
-    api.queue(respond(200, page(0, 2, True)), respond(200, page(2, 3, False)))
+    api.queue(respond(200, page(0, 2, "2")), respond(200, page(2, 3, None)))
 
     rows = list(client.values.rows(Value(id="6a1f", name="price_list")))
 
-    assert [row.index for row in rows] == [0, 1, 2]
-    assert api.sent(0)[2] == {"row_limit": "100"}
-    assert api.sent(1)[2] == {"row_offset": "2", "row_limit": "100"}
+    assert rows == [TableRow(index=i, data={"n": i}) for i in range(3)]
+    assert api.sent(0) == ("GET", "/values/6a1f/rows", {"limit": "100"})
+    assert api.sent(1)[2] == {"limit": "100", "cursor": "2"}
 
 
 def test_create(client: Lodol, api: FakeAPI) -> None:
-    api.queue(
-        respond(
-            201, {"value_id": "6a20", "name": "count", "kind": "number", "value": 3}
-        ),
-        respond(201, {**TABLE, "row_count": 0}),
-    )
+    api.queue(respond(201, COUNT), respond(201, {**TABLE, "row_count": 0}))
 
     count = client.values.create("count", 3, workflows_can_change=True)
     table = client.values.create(
@@ -100,24 +99,18 @@ def test_create(client: Lodol, api: FakeAPI) -> None:
     assert count.value == 3 and table.row_count == 0
 
 
-def test_set_and_update(client: Lodol, api: FakeAPI) -> None:
+def test_set_update_and_delete(client: Lodol, api: FakeAPI) -> None:
     api.queue(
-        respond(200, {"value_id": "6a20", "name": "count", "value": 4}),
-        respond(
-            200,
-            {
-                "value_id": "6a20",
-                "name": "count",
-                "applies_to": "chosen_workflows",
-                "workflows": [{"workflow_id": "665f", "name": "Monthly report"}],
-            },
-        ),
+        respond(200, {**COUNT, "value": 4}),
+        respond(200, COUNT),
+        respond(200, {"id": "6a20", "deleted": True, "restorable_until": None}),
     )
 
     assert client.values.set("6a20", 4).value == 4
     updated = client.values.update(
         "6a20", workflows=["665f"], workflows_can_change=False
     )
+    deleted = client.values.delete(updated)
 
     assert api.sent(0)[:2] == ("PATCH", "/values/6a20")
     assert api.body(0) == {"value": 4}
@@ -127,37 +120,37 @@ def test_set_and_update(client: Lodol, api: FakeAPI) -> None:
         "workflows_can_change": False,
     }
     assert updated.workflow_ids == ["665f"]
+    assert api.sent(2)[:2] == ("DELETE", "/values/6a20")
+    assert api.requests[2].headers["Idempotency-Key"].startswith("lodol-value-delete-")
+    assert deleted == Deleted(id="6a20")
 
 
-def test_rows(client: Lodol, api: FakeAPI, clock: FakeClock) -> None:
-    summary = {"value_id": "6a1f", "name": "price_list", "row_count": 3}
+def test_changing_rows(client: Lodol, api: FakeAPI, clock: FakeClock) -> None:
     api.queue(
-        respond(201, {**summary, "added": 1}),
+        respond(201, TABLE),
         respond(503),
-        respond(200, summary),
-        respond(200, {**summary, "row_count": 2}),
+        respond(200, {"index": 1, "data": {"item": "cake", "price": 7}}),
+        respond(200, {"index": 1, "deleted": True, "restorable_until": None}),
     )
-    cake = TableRow(index=1, row={"item": "cake", "price": 6})
+    cake = TableRow(index=1, data={"item": "cake", "price": 6})
 
-    client.values.add_rows("6a1f", [{"item": "pie", "price": 5}])
-    client.values.replace_row("6a1f", cake, {"item": "cake", "price": 7})
-    removed = client.values.remove_row("6a1f", cake)
+    added = client.values.add_rows("6a1f", [{"item": "pie", "price": 5}])
+    replaced = client.values.replace_row("6a1f", cake, {"item": "cake", "price": 7})
+    client.values.remove_row("6a1f", replaced)
 
     assert api.sent(0)[:2] == ("POST", "/values/6a1f/rows")
     assert api.body(0) == {"rows": [{"item": "pie", "price": 5}]}
+    assert added.row_count == 3
     assert api.sent(2)[:2] == ("PUT", "/values/6a1f/rows/1")
-    assert api.body(2) == {"current": cake.row, "row": {"item": "cake", "price": 7}}
+    assert api.body(2) == {"current": cake.data, "row": {"item": "cake", "price": 7}}
     # The replace was sent again, under its key.
     assert (
         api.requests[1].headers["Idempotency-Key"]
         == api.requests[2].headers["Idempotency-Key"]
     )
+    assert replaced == TableRow(index=1, data={"item": "cake", "price": 7})
     assert api.sent(3)[:2] == ("DELETE", "/values/6a1f/rows/1")
-    assert api.body(3) == {"current": cake.row}
-    assert (
-        api.requests[3].headers["Idempotency-Key"].startswith("lodol-value-remove-row-")
-    )
-    assert removed.row_count == 2
+    assert api.body(3) == {"current": {"item": "cake", "price": 7}}
 
 
 def test_a_row_changed_since_it_was_read(client: Lodol, api: FakeAPI) -> None:
@@ -172,7 +165,7 @@ def test_a_row_changed_since_it_was_read(client: Lodol, api: FakeAPI) -> None:
     )
 
     with pytest.raises(ConflictError, match="changed since you read it") as refused:
-        client.values.remove_row("6a1f", TableRow(index=0, row={"item": "tea"}))
+        client.values.remove_row("6a1f", TableRow(index=0, data={"item": "tea"}))
 
     assert refused.value.code == "row_changed"
 
@@ -189,11 +182,7 @@ def test_a_row_changed_since_it_was_read(client: Lodol, api: FakeAPI) -> None:
         (lambda c: c.values.add_rows("6a1f", []), ValueError, "rows is empty"),
         (lambda c: c.values.add_rows("6a1f", {"a": 1}), TypeError, "list of rows"),
         (lambda c: c.values.remove_row("6a1f", 0), TypeError, "TableRow"),
-        (
-            lambda c: c.values.get(Value(id="", name="stripe_key", kind="secret")),
-            ValueError,
-            "value id is empty",
-        ),
+        (lambda c: c.values.delete(""), ValueError, "value id is empty"),
     ],
 )
 def test_a_call_is_checked_before_anything_is_sent(

@@ -102,7 +102,7 @@ class Lodol(SyncAPIClient):
 
     def usage(self) -> Usage:
         """This month's runs: how many the plan includes (``limit``; ``None``
-        when it doesn't limit them), how many are used and left, and when
+        when it doesn't limit them), how many are used and remain, and when
         they come back. Needs a key with the ``executions:read`` scope."""
         return _parse_usage(self._send(APIRequest("GET", "/usage")))
 
@@ -178,7 +178,7 @@ class AsyncLodol(AsyncAPIClient):
 
     async def usage(self) -> Usage:
         """This month's runs: how many the plan includes (``limit``; ``None``
-        when it doesn't limit them), how many are used and left, and when
+        when it doesn't limit them), how many are used and remain, and when
         they come back. Needs a key with the ``executions:read`` scope."""
         return _parse_usage(await self._send(APIRequest("GET", "/usage")))
 

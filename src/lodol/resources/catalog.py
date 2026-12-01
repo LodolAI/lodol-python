@@ -14,7 +14,8 @@ from lodol._transport import (
     path_id,
 )
 from lodol.models import Action, App, Trigger
-from lodol.resources._common import object_id, text
+from lodol.pagination import AsyncPaginator, Paginator, check_limit
+from lodol.resources._common import list_request, object_id, parse_page, text
 from lodol.resources.connections import AppRef, app_id
 
 if TYPE_CHECKING:  # pragma: no cover - only for type hints
@@ -45,13 +46,45 @@ class Apps:
         lists those ``connections.create`` takes, or ``"by_signing_in"``,
         done in Lodol at ``app.connect_url``."""
         response = self._client._send(_app_request(app))
-        return App.from_api(expect_object(response, "GET /apps/{app}"))
+        return App.from_api(expect_object(response, "GET /apps/{app_id}"))
 
-    def actions(self, app: AppRef) -> list[Action]:
-        """Every action an app offers, by its id or name. ``actions.get``
-        has the whole of one."""
-        response = self._client._send(_app_actions_request(app))
-        return _parse_app_actions(response)
+    def actions(self, app: AppRef, *, limit: int | None = None) -> Paginator[Action]:
+        """Every action an app offers, by its id. Loop over the
+        result. ``actions.get`` has the whole of one."""
+        path = f"/apps/{path_id(app_id(app))}/actions"
+        limit = check_limit(limit)
+
+        def fetch_page(
+            cursor: str | None, size: int
+        ) -> tuple[list[Action], str | None]:
+            request = list_request(path, {}, cursor, size)
+            response = self._client._send(request)
+            return parse_page(
+                response, "GET /apps/{app_id}/actions", "actions", Action.from_api
+            )
+
+        return Paginator(
+            fetch_page, limit=limit, noun="actions", order="as Lodol lists them"
+        )
+
+    def triggers(self, app: AppRef, *, limit: int | None = None) -> Paginator[Trigger]:
+        """Every trigger an app offers, by its id. Loop over the
+        result. ``triggers.get`` has the whole of one."""
+        path = f"/apps/{path_id(app_id(app))}/triggers"
+        limit = check_limit(limit)
+
+        def fetch_page(
+            cursor: str | None, size: int
+        ) -> tuple[list[Trigger], str | None]:
+            request = list_request(path, {}, cursor, size)
+            response = self._client._send(request)
+            return parse_page(
+                response, "GET /apps/{app_id}/triggers", "triggers", Trigger.from_api
+            )
+
+        return Paginator(
+            fetch_page, limit=limit, noun="triggers", order="as Lodol lists them"
+        )
 
 
 class Actions:
@@ -68,7 +101,7 @@ class Actions:
 
     def get(self, action: ActionRef) -> Action:
         """An action in full, by its id (such as ``"stripe_create_coupon"``):
-        its ``path`` and parameters. An id with no action raises
+        its ``path``, parameters and what it returns. An id with no action raises
         ``NotFoundError``, whose message suggests the closest."""
         response = self._client._send(
             _one_request("/actions", object_id(action, Action, "action"))
@@ -116,13 +149,49 @@ class AsyncApps:
         lists those ``connections.create`` takes, or ``"by_signing_in"``,
         done in Lodol at ``app.connect_url``."""
         response = await self._client._send(_app_request(app))
-        return App.from_api(expect_object(response, "GET /apps/{app}"))
+        return App.from_api(expect_object(response, "GET /apps/{app_id}"))
 
-    async def actions(self, app: AppRef) -> list[Action]:
-        """Every action an app offers, by its id or name. ``actions.get``
-        has the whole of one."""
-        response = await self._client._send(_app_actions_request(app))
-        return _parse_app_actions(response)
+    def actions(
+        self, app: AppRef, *, limit: int | None = None
+    ) -> AsyncPaginator[Action]:
+        """Every action an app offers, by its id. Loop over the
+        result with ``async for``. ``actions.get`` has the whole of one."""
+        path = f"/apps/{path_id(app_id(app))}/actions"
+        limit = check_limit(limit)
+
+        async def fetch_page(
+            cursor: str | None, size: int
+        ) -> tuple[list[Action], str | None]:
+            request = list_request(path, {}, cursor, size)
+            response = await self._client._send(request)
+            return parse_page(
+                response, "GET /apps/{app_id}/actions", "actions", Action.from_api
+            )
+
+        return AsyncPaginator(
+            fetch_page, limit=limit, noun="actions", order="as Lodol lists them"
+        )
+
+    def triggers(
+        self, app: AppRef, *, limit: int | None = None
+    ) -> AsyncPaginator[Trigger]:
+        """Every trigger an app offers, by its id. Loop over the
+        result with ``async for``. ``triggers.get`` has the whole of one."""
+        path = f"/apps/{path_id(app_id(app))}/triggers"
+        limit = check_limit(limit)
+
+        async def fetch_page(
+            cursor: str | None, size: int
+        ) -> tuple[list[Trigger], str | None]:
+            request = list_request(path, {}, cursor, size)
+            response = await self._client._send(request)
+            return parse_page(
+                response, "GET /apps/{app_id}/triggers", "triggers", Trigger.from_api
+            )
+
+        return AsyncPaginator(
+            fetch_page, limit=limit, noun="triggers", order="as Lodol lists them"
+        )
 
 
 class AsyncActions:
@@ -139,7 +208,7 @@ class AsyncActions:
 
     async def get(self, action: ActionRef) -> Action:
         """An action in full, by its id (such as ``"stripe_create_coupon"``):
-        its ``path`` and parameters. An id with no action raises
+        its ``path``, parameters and what it returns. An id with no action raises
         ``NotFoundError``, whose message suggests the closest."""
         response = await self._client._send(
             _one_request("/actions", object_id(action, Action, "action"))
@@ -190,10 +259,6 @@ def _app_request(app: AppRef) -> APIRequest:
     return _one_request("/apps", app_id(app))
 
 
-def _app_actions_request(app: AppRef) -> APIRequest:
-    return APIRequest("GET", f"/apps/{path_id(app_id(app))}/actions")
-
-
 def _items(response: APIResponse, context: str, key: str) -> list[dict[str, object]]:
     body = expect_object(response, context)
     return expect_list(body.get(key), f"{context} field '{key}'", response)
@@ -206,16 +271,6 @@ def _parse_apps(response: APIResponse) -> list[App]:
 def _parse_actions(response: APIResponse) -> list[Action]:
     items = _items(response, "GET /actions", "actions")
     return [Action.from_api(item) for item in items]
-
-
-def _parse_app_actions(response: APIResponse) -> list[Action]:
-    context = "GET /apps/{app}/actions"
-    body = expect_object(response, context)
-    items = expect_list(body.get("actions"), f"{context} field 'actions'", response)
-    # Listed under their app, which each one doesn't repeat.
-    app = str(body.get("app") or "") or None
-    name = str(body.get("display_name") or "")
-    return [Action.from_api({"application": name, **item}, app=app) for item in items]
 
 
 def _parse_triggers(response: APIResponse) -> list[Trigger]:

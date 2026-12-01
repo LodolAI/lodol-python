@@ -6,16 +6,16 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from lodol._transport import APIRequest, APIResponse, expect_list, expect_object
+from lodol._transport import APIResponse
 from lodol.models import TrashItem
-from lodol.resources._common import text
+from lodol.pagination import AsyncPaginator, Paginator, check_limit
+from lodol.resources._common import list_request, parse_page, text
 
 if TYPE_CHECKING:  # pragma: no cover - only for type hints
     from lodol.client import AsyncLodol, Lodol
 
-# What the Trash holds that the SDK can restore, and the most it lists.
-_KINDS = ("workflow", "folder")
-MAX_TRASH_LISTED = 200
+# What the Trash holds that the SDK can restore.
+_TYPES = ("workflow", "folder")
 
 
 class Trash:
@@ -27,16 +27,25 @@ class Trash:
     def list(
         self,
         *,
-        kind: str | None = None,
+        type: str | None = None,  # pylint: disable=redefined-builtin
         search: str | None = None,
-        limit: int = MAX_TRASH_LISTED,
-    ) -> list[TrashItem]:
+        limit: int | None = None,
+    ) -> Paginator[TrashItem]:
         """What is in the Trash, most recently deleted first: everything,
-        or one ``kind`` (``"workflow"`` or ``"folder"``), or what has
-        ``search`` in its name. Up to ``limit``, at most 200: Lodol lists no
-        further. A folder's contents go with it, and aren't listed.
-        ``workflows.restore`` and ``folders.restore`` take an item."""
-        return _parse(self._client._send(_list_request(kind, search, limit)))
+        or one ``type`` (``"workflow"`` or ``"folder"``), or what has
+        ``search`` in its name. A folder's contents go with it, and aren't
+        listed. ``workflows.restore`` and ``folders.restore`` take an item.
+        Loop over the result; pages are fetched as you go."""
+        filters = _filters(type, search)
+        limit = check_limit(limit)
+
+        def fetch_page(
+            cursor: str | None, size: int
+        ) -> tuple[list[TrashItem], str | None]:
+            request = list_request("/trash", filters, cursor, size)
+            return _parse(self._client._send(request))
+
+        return Paginator(fetch_page, limit=limit, noun="items in the Trash")
 
 
 class AsyncTrash:
@@ -45,40 +54,41 @@ class AsyncTrash:
     def __init__(self, client: AsyncLodol) -> None:
         self._client = client
 
-    async def list(
+    def list(
         self,
         *,
-        kind: str | None = None,
+        type: str | None = None,  # pylint: disable=redefined-builtin
         search: str | None = None,
-        limit: int = MAX_TRASH_LISTED,
-    ) -> list[TrashItem]:
+        limit: int | None = None,
+    ) -> AsyncPaginator[TrashItem]:
         """What is in the Trash, most recently deleted first: everything,
-        or one ``kind`` (``"workflow"`` or ``"folder"``), or what has
-        ``search`` in its name. Up to ``limit``, at most 200: Lodol lists no
-        further. A folder's contents go with it, and aren't listed.
-        ``workflows.restore`` and ``folders.restore`` take an item."""
-        return _parse(await self._client._send(_list_request(kind, search, limit)))
+        or one ``type`` (``"workflow"`` or ``"folder"``), or what has
+        ``search`` in its name. A folder's contents go with it, and aren't
+        listed. ``workflows.restore`` and ``folders.restore`` take an item.
+        Loop over the result with ``async for``; pages are fetched as you
+        go."""
+        filters = _filters(type, search)
+        limit = check_limit(limit)
+
+        async def fetch_page(
+            cursor: str | None, size: int
+        ) -> tuple[list[TrashItem], str | None]:
+            request = list_request("/trash", filters, cursor, size)
+            return _parse(await self._client._send(request))
+
+        return AsyncPaginator(fetch_page, limit=limit, noun="items in the Trash")
 
 
-def _list_request(kind: str | None, search: str | None, limit: int) -> APIRequest:
-    params = {}
-    if kind is not None:
-        if kind not in _KINDS:
-            raise ValueError(f"kind must be 'workflow' or 'folder', not {kind!r}")
-        params["kind"] = kind
+def _filters(type_: str | None, search: str | None) -> dict[str, str | list[str]]:
+    filters: dict[str, str | list[str]] = {}
+    if type_ is not None:
+        if type_ not in _TYPES:
+            raise ValueError(f"type must be 'workflow' or 'folder', not {type_!r}")
+        filters["type"] = type_
     if search is not None:
-        params["query"] = text(search, "search").strip()
-    if (
-        isinstance(limit, bool)
-        or not isinstance(limit, int)
-        or not 1 <= limit <= MAX_TRASH_LISTED
-    ):
-        raise ValueError(f"limit must be a whole number from 1 to {MAX_TRASH_LISTED}")
-    params["limit"] = str(limit)
-    return APIRequest("GET", "/trash", params=params)
+        filters["search"] = text(search, "search").strip()
+    return filters
 
 
-def _parse(response: APIResponse) -> list[TrashItem]:
-    body = expect_object(response, "GET /trash")
-    items = expect_list(body.get("items"), "GET /trash field 'items'", response)
-    return [TrashItem.from_api(item) for item in items]
+def _parse(response: APIResponse) -> tuple[list[TrashItem], str | None]:
+    return parse_page(response, "GET /trash", "items", TrashItem.from_api)

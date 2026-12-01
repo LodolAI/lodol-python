@@ -16,13 +16,13 @@ from typing import TYPE_CHECKING, Any, Mapping
 from lodol._transport import (
     APIRequest,
     APIResponse,
-    expect_list,
     expect_object,
     new_idempotency_key,
     path_id,
 )
-from lodol.models import App, Connection, DeletedConnection
-from lodol.resources._common import object_id, text
+from lodol.models import App, Connection, Deleted
+from lodol.pagination import AsyncPaginator, Paginator, check_limit
+from lodol.resources._common import list_request, object_id, parse_page, text
 
 if TYPE_CHECKING:  # pragma: no cover - only for type hints
     from lodol.client import AsyncLodol, Lodol
@@ -41,11 +41,23 @@ class Connections:
     def __init__(self, client: Lodol) -> None:
         self._client = client
 
-    def list(self, *, app: AppRef | None = None) -> list[Connection]:
+    def list(
+        self, *, app: AppRef | None = None, limit: int | None = None
+    ) -> Paginator[Connection]:
         """The connections the key's member may use, newest first; ``app``
         keeps one app's. ``connection.in_use`` marks the one their runs use
-        for its app. Needs a key with the ``connections:read`` scope."""
-        return _parse_list(self._client._send(_list_request(app)))
+        for its app. Loop over the result; pages are fetched as you
+        go. Needs a key with the ``connections:read`` scope."""
+        filters = {} if app is None else {"app_id": app_id(app)}
+        limit = check_limit(limit)
+
+        def fetch_page(
+            cursor: str | None, size: int
+        ) -> tuple[list[Connection], str | None]:
+            request = list_request("/connections", filters, cursor, size)
+            return _parse_list(self._client._send(request))
+
+        return Paginator(fetch_page, limit=limit, noun="connections")
 
     def get(self, connection: ConnectionRef) -> Connection:
         """A connection as it is now. One the key's member can't use (a
@@ -86,8 +98,8 @@ class Connections:
         comes back with the answer as its ``last_test``. Only reads."""
         return _parse_one(self._client._send(_test_request(connection)))
 
-    def delete(self, connection: ConnectionRef) -> DeletedConnection:
-        """Remove a connection. This can't be undone.
+    def delete(self, connection: ConnectionRef) -> Deleted:
+        """Remove a connection, for good: it can't be restored.
 
         A workflow listening through it is turned off, and steps that named
         it stop working rather than act as another account. Needs a key with
@@ -105,11 +117,23 @@ class AsyncConnections:
     def __init__(self, client: AsyncLodol) -> None:
         self._client = client
 
-    async def list(self, *, app: AppRef | None = None) -> list[Connection]:
+    def list(
+        self, *, app: AppRef | None = None, limit: int | None = None
+    ) -> AsyncPaginator[Connection]:
         """The connections the key's member may use, newest first; ``app``
         keeps one app's. ``connection.in_use`` marks the one their runs use
-        for its app. Needs a key with the ``connections:read`` scope."""
-        return _parse_list(await self._client._send(_list_request(app)))
+        for its app. Loop over the result with ``async for``; pages are fetched as you
+        go. Needs a key with the ``connections:read`` scope."""
+        filters = {} if app is None else {"app_id": app_id(app)}
+        limit = check_limit(limit)
+
+        async def fetch_page(
+            cursor: str | None, size: int
+        ) -> tuple[list[Connection], str | None]:
+            request = list_request("/connections", filters, cursor, size)
+            return _parse_list(await self._client._send(request))
+
+        return AsyncPaginator(fetch_page, limit=limit, noun="connections")
 
     async def get(self, connection: ConnectionRef) -> Connection:
         """A connection as it is now. One the key's member can't use (a
@@ -150,8 +174,8 @@ class AsyncConnections:
         comes back with the answer as its ``last_test``. Only reads."""
         return _parse_one(await self._client._send(_test_request(connection)))
 
-    async def delete(self, connection: ConnectionRef) -> DeletedConnection:
-        """Remove a connection. This can't be undone.
+    async def delete(self, connection: ConnectionRef) -> Deleted:
+        """Remove a connection, for good: it can't be restored.
 
         A workflow listening through it is turned off, and steps that named
         it stop working rather than act as another account. Needs a key with
@@ -171,17 +195,8 @@ def _connection_id(connection: ConnectionRef) -> str:
     return object_id(connection, Connection, "connection")
 
 
-def _list_request(app: AppRef | None) -> APIRequest:
-    params = None if app is None else {"app": app_id(app)}
-    return APIRequest("GET", "/connections", params=params)
-
-
-def _parse_list(response: APIResponse) -> list[Connection]:
-    body = expect_object(response, "GET /connections")
-    items = expect_list(
-        body.get("connections"), "GET /connections field 'connections'", response
-    )
-    return [Connection.from_api(item) for item in items]
+def _parse_list(response: APIResponse) -> tuple[list[Connection], str | None]:
+    return parse_page(response, "GET /connections", "connections", Connection.from_api)
 
 
 def _get_request(connection: ConnectionRef) -> APIRequest:
@@ -206,7 +221,7 @@ def _create_request(
     for key in credentials:
         if not isinstance(key, str):
             raise TypeError(f"Credential ids must be text, not {type(key).__name__}")
-    body: dict[str, Any] = {"app": app_id(app), "credentials": dict(credentials)}
+    body: dict[str, Any] = {"app_id": app_id(app), "credentials": dict(credentials)}
     if name is not None:
         body["name"] = text(name, "name")
     if sharing is not None:
@@ -245,7 +260,5 @@ def _delete_request(connection: ConnectionRef) -> APIRequest:
     )
 
 
-def _parse_deleted(response: APIResponse) -> DeletedConnection:
-    return DeletedConnection.from_api(
-        expect_object(response, "DELETE /connections/{id}")
-    )
+def _parse_deleted(response: APIResponse) -> Deleted:
+    return Deleted.from_api(expect_object(response, "DELETE /connections/{id}"))

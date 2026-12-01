@@ -99,7 +99,7 @@ def test_refuses_bad_max_retries(max_retries: object) -> None:
 def test_every_request_identifies_itself(client: Lodol, api: FakeAPI) -> None:
     api.queue(respond(200, {"workflows": []}))
 
-    client.workflows.list()
+    list(client.workflows.list())
 
     headers = api.last.headers
     assert headers["Authorization"] == "Bearer sk_live_test"
@@ -131,31 +131,31 @@ def test_leaves_a_given_http_client_open_for_its_owner() -> None:
 
 
 def test_request_reaches_any_endpoint(client: Lodol, api: FakeAPI) -> None:
-    api.queue(respond(200, {"approvals": [], "next_before": None}))
+    api.queue(respond(200, {"approvals": [], "next_cursor": None}))
 
     body = client.request(
         "get", "/approvals", params={"status": "all", "limit": 5, "skip": None}
     )
 
-    assert body == {"approvals": [], "next_before": None}
+    assert body == {"approvals": [], "next_cursor": None}
     assert api.sent() == ("GET", "/approvals", {"status": "all", "limit": "5"})
 
 
 def test_request_spells_booleans_the_way_the_api_reads_them(
     client: Lodol, api: FakeAPI
 ) -> None:
-    api.queue(respond(200, {"execution_id": "e1", "status": "success"}))
+    api.queue(respond(200, {"id": "e1", "status": "success"}))
 
-    client.request("GET", "/executions/e1", params={"include_step_results": True})
+    client.request("GET", "/runs/e1", params={"include_step_results": True})
 
     assert api.sent()[2] == {"include_step_results": "true"}
 
 
 def test_request_sends_json_and_an_idempotency_key(client: Lodol, api: FakeAPI) -> None:
-    api.queue(respond(202, {"execution_id": "e1"}))
+    api.queue(respond(202, {"id": "e1"}))
 
     client.request(
-        "POST", "/workflows/w1/run-async", json={"inputs": {}}, idempotency_key="k1"
+        "POST", "/workflows/w1/run", json={"inputs": {}}, idempotency_key="k1"
     )
 
     assert api.body() == {"inputs": {}}
@@ -205,11 +205,11 @@ def test_request_repeats_a_parameter_given_a_list(client: Lodol, api: FakeAPI) -
 
 
 def test_request_sends_dates_and_times_as_iso_8601(client: Lodol, api: FakeAPI) -> None:
-    api.queue(respond(200, {"executions": []}))
+    api.queue(respond(200, {"runs": []}))
 
     client.request(
         "GET",
-        "/executions",
+        "/runs",
         params={
             "from": dt.datetime(2026, 5, 1, 9, 30, tzinfo=dt.timezone.utc),
             "to": dt.date(2026, 6, 1),

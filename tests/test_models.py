@@ -122,20 +122,20 @@ def test_models_tolerate_a_sparse_answer() -> None:
         name="client", type="text"
     )
     approval = Approval.from_api({"id": "a1", "decision": "nope", "step_index": "3"})
-    assert approval.kind == "approval" and approval.decision is None
+    assert approval.type == "approval" and approval.decision is None
     assert approval.step_index is None
 
 
 def test_raw_keeps_what_the_sdk_doesnt_model_and_stays_out_of_equality() -> None:
-    first = Run.from_api({"execution_id": "r", "status": "success", "new_field": 1})
-    second = Run.from_api({"execution_id": "r", "status": "success"})
+    first = Run.from_api({"id": "r", "status": "success", "new_field": 1})
+    second = Run.from_api({"id": "r", "status": "success"})
 
     assert first.raw["new_field"] == 1
     assert first == second
 
 
 def test_models_are_plain_data() -> None:
-    run = Run.from_api({"execution_id": "r", "status": "success", "steps": []})
+    run = Run.from_api({"id": "r", "status": "success", "steps": []})
 
     assert pickle.loads(pickle.dumps(run)) == run
     with pytest.raises(AttributeError):
@@ -239,7 +239,7 @@ def test_models_can_be_hashed_whatever_they_hold() -> None:
     )
     run = Run.from_api(
         {
-            "execution_id": "r",
+            "id": "r",
             "status": "success",
             "steps": [{"index": 0, "result": {"a": 1}}],
             "outputs": {"rows": [{"a": 1}]},
@@ -249,7 +249,7 @@ def test_models_can_be_hashed_whatever_they_hold() -> None:
     assert {workflow, workflow} == {workflow}
     assert {run, run} == {run}
     # What a field holds (here, step results and outputs) stays out of the hash.
-    assert hash(run) == hash(Run.from_api({"execution_id": "r", "status": "success"}))
+    assert hash(run) == hash(Run.from_api({"id": "r", "status": "success"}))
 
 
 def test_statuses_include_every_one_a_run_reports() -> None:
@@ -269,7 +269,7 @@ def test_statuses_include_every_one_a_run_reports() -> None:
 def test_a_run_carries_what_it_handed_back() -> None:
     run = Run.from_api(
         {
-            "execution_id": "683b",
+            "id": "683b",
             "status": "success",
             "outputs": {"total": 1250, "summary.text": "A good month", "owner": None},
         }
@@ -280,14 +280,14 @@ def test_a_run_carries_what_it_handed_back() -> None:
 
 
 def test_a_run_without_outputs_has_none() -> None:
-    assert Run.from_api({"execution_id": "683b", "status": "running"}).outputs == {}
-    assert Run.from_api({"execution_id": "683b", "outputs": None}).outputs == {}
+    assert Run.from_api({"id": "683b", "status": "running"}).outputs == {}
+    assert Run.from_api({"id": "683b", "outputs": None}).outputs == {}
 
 
 def test_a_run_says_whether_it_is_a_retry_and_how_it_can_be_retried() -> None:
     run = Run.from_api(
         {
-            "execution_id": "684c",
+            "id": "684c",
             "status": "failed",
             "retry_of": "683b",
             "retry_options": {"from_start": True, "from_failed_step": True},
@@ -301,11 +301,11 @@ def test_a_run_says_whether_it_is_a_retry_and_how_it_can_be_retried() -> None:
 
 def test_a_run_that_doesnt_say_how_it_can_be_retried() -> None:
     # As a list gives it: neither field.
-    listed = Run.from_api({"execution_id": "683b", "status": "failed"})
+    listed = Run.from_api({"id": "683b", "status": "failed"})
     # As a run that isn't a retry, and didn't fail, is given alone.
     alone = Run.from_api(
         {
-            "execution_id": "683b",
+            "id": "683b",
             "status": "success",
             "retry_of": None,
             "retry_options": {"from_start": False, "from_failed_step": False},
@@ -319,9 +319,7 @@ def test_a_run_that_doesnt_say_how_it_can_be_retried() -> None:
 
 
 def test_a_listener_is_marked() -> None:
-    run = Run.from_api(
-        {"execution_id": "683b", "status": "running", "is_trigger_listener": True}
-    )
+    run = Run.from_api({"id": "683b", "status": "running", "is_trigger_listener": True})
 
     assert run.is_trigger_listener
     assert not run.finished
@@ -382,20 +380,17 @@ def test_a_workflow_says_what_it_hands_back() -> None:
 NEW_MODELS = [
     lodol.Me,
     lodol.Usage,
+    lodol.Deleted,
     lodol.Connection,
-    lodol.DeletedConnection,
     lodol.App,
     lodol.Action,
     lodol.Trigger,
-    lodol.WorkflowSwitch,
-    lodol.WorkflowCopy,
-    lodol.RestoredWorkflow,
+    lodol.Parameter,
     lodol.WorkflowVersion,
-    lodol.NextRuns,
     lodol.WorkflowSettings,
     lodol.Value,
+    lodol.TableRow,
     lodol.Folder,
-    lodol.DeletedFolder,
     lodol.TrashItem,
 ]
 
@@ -405,14 +400,19 @@ def test_the_new_models_tolerate_a_sparse_answer(model: Any) -> None:
     """Built from nothing, or from fields of the wrong kind, they come out
     empty rather than raising; and they hash and pickle."""
     junk = {
-        "rows": "nope",
         "credentials": "nope",
-        "schedules": [{"runs": [{"at": "never"}]}],
+        "parameters": "nope",
         "also_tell": "nope",
-        "folder": "nope",
+        "folders": "nope",
         "runs": "nope",
         "key": [],
         "on": "yes",
+        "created_by": "Ada",
+        "deleted_by": {"name": "No id"},
+        "data": [],
+        "returns": [],
+        "output": [],
+        "turned_off_for_failing": "yes",
     }
     for data in ({}, junk):
         made = model.from_api(data)
@@ -422,30 +422,41 @@ def test_the_new_models_tolerate_a_sparse_answer(model: Any) -> None:
 
 def test_a_value_holds_anything_and_still_hashes() -> None:
     value = lodol.Value.from_api(
-        {"value_id": "6a20", "name": "config", "kind": "object", "value": {"a": [1]}}
+        {"id": "6a20", "name": "config", "type": "object", "value": {"a": [1]}}
     )
     table = lodol.Value.from_api(
-        {"value_id": "6a1f", "name": "t", "rows": [{"index": 0, "row": {"a": 1}}]}
+        {"id": "6a1f", "name": "t", "type": "table", "columns": ["a"], "row_count": 1}
     )
 
-    assert hash(value) == hash(lodol.Value(id="6a20", name="config", kind="object"))
-    assert not value.is_table
-    assert table.rows == [lodol.TableRow(index=0, row={"a": 1})]
+    assert hash(value) == hash(lodol.Value(id="6a20", name="config", type="object"))
+    assert not value.is_table and table.is_table
     assert {table, table} == {table}
+
+
+def test_people_are_people() -> None:
+    workflow = Workflow.from_api(
+        {"id": "665f", "created_by": {"id": "u1", "name": "Ada"}}
+    )
+
+    assert workflow.created_by == lodol.Person(id="u1", name="Ada")
+    assert lodol.Person.from_api(None) is None
+    assert lodol.Person.from_api({"id": None, "name": "Lodol"}) is None
 
 
 def test_a_workflow_and_a_run_say_where_they_are() -> None:
     workflow = Workflow.from_api({"id": "665f", "url": "https://x/665f", "on": False})
-    run = Run.from_api({"execution_id": "r", "status": "success", "url": "https://x/r"})
+    run = Run.from_api({"id": "r", "status": "success", "url": "https://x/r"})
 
     assert workflow.url == "https://x/665f" and workflow.on is False
     assert Workflow.from_api({"id": "665f", "on": None}).on is None
     assert run.url == "https://x/r"
 
 
-def test_settings_read_people_or_addresses() -> None:
-    settings = lodol.WorkflowSettings.from_api(
-        {"also_tell": [{"name": "Kim", "email": "kim@acme.test"}, "lee@acme.test"]}
+def test_a_value_that_holds_nothing_has_no_type() -> None:
+    empty = lodol.Value.from_api({"id": "6a21", "name": "later", "type": None})
+    flag = lodol.Value.from_api(
+        {"id": "6a22", "name": "on", "type": "boolean", "value": True}
     )
 
-    assert settings.also_tell == ["kim@acme.test", "lee@acme.test"]
+    assert empty.type is None and empty.value is None and not empty.is_table
+    assert flag.type == "boolean" and flag.value is True

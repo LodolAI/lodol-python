@@ -126,18 +126,18 @@ def workflow_json(**fields: Any) -> dict[str, Any]:
 
 
 def run_json(**fields: Any) -> dict[str, Any]:
-    return {"execution_id": "683b", "workflow_id": "665f", "status": "queued", **fields}
+    return {"id": "683b", "workflow_id": "665f", "status": "queued", **fields}
 
 
 def approval_json(**fields: Any) -> dict[str, Any]:
     return {
         "id": "a1",
-        "kind": "approval",
+        "type": "approval",
         "status": "pending",
         "title": "Send the invoice?",
         "workflow_id": "665f",
         "workflow_name": "Monthly report",
-        "execution_id": "683b",
+        "run_id": "683b",
         **fields,
     }
 
@@ -157,11 +157,9 @@ class ApprovalsServer:
     def __call__(self, request: httpx2.Request) -> httpx2.Response:
         params = request.url.params
         rows = self.approvals
-        if "before" in params:
-            ids = [row["id"] for row in rows]
-            rows = rows[ids.index(params["before"]) + 1 :]
+        start = int(params.get("cursor", 0))
         limit = int(params["limit"])
-        read = rows[:limit]
+        read = rows[start : start + limit]
         return respond(
             200,
             {
@@ -170,7 +168,9 @@ class ApprovalsServer:
                     for row in read
                     if row["workflow_id"] not in self.hidden_workflows
                 ],
-                "next_before": read[-1]["id"] if len(read) == limit else None,
+                "next_cursor": (
+                    str(start + limit) if start + limit < len(rows) else None
+                ),
             },
         )
 

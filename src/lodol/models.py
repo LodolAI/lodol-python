@@ -131,10 +131,12 @@ class Workflow:
     ``id`` stays the same when the workflow is edited, so it is safe to store
     and run later. A draft (``is_draft``) can't be run until it is published.
 
-    A workflow just saved (by ``workflows.create``, ``update`` or ``edit``)
-    also says which version the save made and what it still needs; a
-    workflow looked up or listed has ``None`` for those. A
-    note on anything Lodol filled in as it saved is in ``raw["note"]``.
+    Every call that answers with one workflow (looking it up, saving it,
+    turning it on or off, copying or restoring it) includes its steps
+    (``program``); ``workflows.list`` leaves them out. A save also says
+    which version it made and what the workflow still needs; anything else
+    has ``None`` for those. A note on anything Lodol filled in as it saved
+    is in ``raw["note"]``.
     """
 
     id: str
@@ -144,17 +146,19 @@ class Workflow:
     outputs: list[WorkflowOutput] = field(default_factory=list, hash=False)
     """What a run that succeeds hands back, in ``Run.outputs``."""
     is_draft: bool = False
+    folder_id: str | None = None
+    """The folder it is in; ``None`` at the top level."""
     starts_from_trigger: bool = False
     """Whether it starts from its own trigger or schedule. Running it only
     sets it listening (``Run.is_trigger_listener``), and each event it
     catches starts a run of its own."""
-    created_by: str | None = None
+    created_by: Person | None = None
     created_at: dt.datetime | None = None
     updated_at: dt.datetime | None = None
     last_run_at: dt.datetime | None = None
     program: dict[str, Any] | None = field(default=None, repr=False, hash=False)
-    """The workflow's steps, as Lodol stores them. ``workflows.get`` and a
-    save include it; ``workflows.list`` doesn't."""
+    """The workflow's steps, as Lodol stores them. ``workflows.list``
+    leaves them out."""
     version_id: str | None = None
     """The version the save wrote, as ``Run.version_id`` names the version
     that ran: a new one, or, for an edit soon after the last save, the one
@@ -164,8 +168,7 @@ class Workflow:
     on: bool | None = None
     """For a workflow that starts from its own trigger or schedule, whether
     it is on: listening, so each event or scheduled time starts a run.
-    ``None`` for one that runs only when started, and from a Lodol that
-    doesn't say."""
+    ``None`` for one that runs only when started."""
     apps_to_connect: list[str] | None = field(default=None, hash=False)
     """The apps it uses that the key's member has yet to connect in Lodol,
     which it can't run without. Only a save says."""
@@ -197,11 +200,10 @@ class Workflow:
                 for item in (outputs if isinstance(outputs, list) else [])
                 if isinstance(item, Mapping)
             ],
-            # Only an explicit draft is one: a workflow from before drafts
-            # existed has no publish state, and runs.
-            is_draft=raw.get("publish_state") == "draft",
+            is_draft=raw.get("draft") is True,
+            folder_id=_optional_str(raw.get("folder_id")),
             starts_from_trigger=bool(raw.get("starts_from_trigger")),
-            created_by=_optional_str(raw.get("created_by")),
+            created_by=Person.from_api(raw.get("created_by")),
             created_at=parse_datetime(raw.get("created_at")),
             updated_at=parse_datetime(raw.get("updated_at")),
             last_run_at=parse_datetime(raw.get("last_run_at")),
@@ -261,46 +263,42 @@ class WorkflowCheck:
 
 
 @dataclass(frozen=True)
-class DeletedWorkflow:
-    """The workflow a delete moved to the Trash, with every version of it."""
+class Deleted:
+    """What a delete removed: a workflow, folder, run, connection or Value.
+
+    ``restorable_until`` is until when it can be brought back from the
+    Trash (``workflows.restore``, ``folders.restore``); ``None`` for what
+    can't be: runs, connections and Values are gone for good.
+    """
 
     id: str
-    name: str
     restorable_until: dt.datetime | None = None
-    """Until when ``workflows.restore`` can bring it back. ``None`` from a
-    Lodol that deleted it for good."""
     raw: dict[str, Any] = field(default_factory=dict, repr=False, compare=False)
 
     @classmethod
-    def from_api(cls, data: Mapping[str, Any]) -> DeletedWorkflow:
+    def from_api(cls, data: Mapping[str, Any]) -> Deleted:
         raw = dict(data)
         return cls(
             id=str(raw.get("id") or ""),
-            name=str(raw.get("name") or ""),
             restorable_until=parse_datetime(raw.get("restorable_until")),
             raw=raw,
         )
 
 
 @dataclass(frozen=True)
-class DeletedRun:
-    """The run a delete removed, with the runs it started."""
+class Person:
+    """Someone in the workspace: who created, saved, deleted or connected
+    something."""
 
     id: str
-    #: The runs it started (its trigger's, or the workflows it called), which
-    #: were deleted with it.
-    started_runs_deleted: int = 0
-    raw: dict[str, Any] = field(default_factory=dict, repr=False, compare=False)
+    name: str = ""
 
     @classmethod
-    def from_api(cls, data: Mapping[str, Any]) -> DeletedRun:
-        raw = dict(data)
-        started = raw.get("started_runs_deleted")
-        return cls(
-            id=str(raw.get("execution_id") or ""),
-            started_runs_deleted=started if isinstance(started, int) else 0,
-            raw=raw,
-        )
+    def from_api(cls, data: Any) -> Person | None:
+        """The person ``data`` names, or ``None`` when it names nobody."""
+        if not isinstance(data, Mapping) or not data.get("id"):
+            return None
+        return cls(id=str(data["id"]), name=str(data.get("name") or ""))
 
 
 @dataclass(frozen=True)
@@ -420,7 +418,7 @@ class Run:
         outputs = raw.get("outputs")
         retry_options = raw.get("retry_options")
         return cls(
-            id=str(raw.get("execution_id") or raw.get("id") or ""),
+            id=str(raw.get("id") or ""),
             status=str(raw.get("status") or ""),
             workflow_id=_optional_str(raw.get("workflow_id")),
             workflow_name=_optional_str(raw.get("workflow_name")),
@@ -494,12 +492,12 @@ class Approval:
     It is answered by pressing one of its ``buttons``, with as much writing
     as ``written_answer`` asks for: an approval's are ``"Approve"`` and
     ``"Reject"``; a request with no buttons asks for a written reply alone.
-    ``kind`` is ``"approval"`` for an approval and ``"reply"`` otherwise. The
+    ``type`` is ``"approval"`` for an approval and ``"reply"`` otherwise. The
     run waits, with status ``awaiting_approval``, until it gets an answer.
     """
 
     id: str
-    kind: str
+    type: str
     status: str
     """One of :class:`ApprovalStatus`, as text."""
     title: str = ""
@@ -533,23 +531,23 @@ class Approval:
         raw = dict(data)
         decision = raw.get("decision")
         step_index = raw.get("step_index")
-        kind = str(raw.get("kind") or "approval")
+        kind = str(raw.get("type") or "approval")
         buttons = raw.get("buttons")
         if not isinstance(buttons, list):
-            # From a Lodol older than buttons: the kind says.
+            # Lodol lists them; without that, what its type has.
             buttons = [] if kind == "reply" else ["Approve", "Reject"]
         written = raw.get("written_answer")
         if not isinstance(written, str) or not written:
             written = "required" if kind == "reply" else "optional"
         return cls(
             id=str(raw.get("id") or ""),
-            kind=kind,
+            type=kind,
             status=str(raw.get("status") or ""),
             title=str(raw.get("title") or ""),
             details=str(raw.get("details") or ""),
             workflow_id=_optional_str(raw.get("workflow_id")),
             workflow_name=_optional_str(raw.get("workflow_name")),
-            run_id=_optional_str(raw.get("execution_id")),
+            run_id=_optional_str(raw.get("run_id")),
             step_index=step_index if isinstance(step_index, int) else None,
             created_at=parse_datetime(raw.get("created_at")),
             expires_at=parse_datetime(raw.get("expires_at")),
@@ -660,15 +658,16 @@ class Me:
 class Usage:
     """The workspace's runs this month (``lodol.usage()``)."""
 
+    used: int = 0
+    """Runs used this month."""
     limit: int | None = None
     """How many runs a month the plan includes; ``None`` when it doesn't
     limit them."""
-    used: int | None = None
-    """Runs used this month. ``None`` when the plan doesn't limit them,
-    since Lodol doesn't count them then."""
-    left: int | None = None
+    remaining: int | None = None
+    """Runs left this month; ``None`` when the plan doesn't limit them."""
     resets_at: dt.datetime | None = None
-    """When the month's runs start again."""
+    """When the month's runs start again; ``None`` when the plan doesn't
+    limit them."""
     raw: dict[str, Any] = field(default_factory=dict, repr=False, compare=False)
 
     @classmethod
@@ -676,9 +675,9 @@ class Usage:
         raw = dict(data)
         runs = _mapping(raw.get("runs"))
         return cls(
-            limit=_optional_int(runs.get("included_each_month")),
-            used=_optional_int(runs.get("used")),
-            left=_optional_int(runs.get("left")),
+            used=_optional_int(runs.get("used")) or 0,
+            limit=_optional_int(runs.get("limit")),
+            remaining=_optional_int(runs.get("remaining")),
             resets_at=parse_datetime(runs.get("resets_at")),
             raw=raw,
         )
@@ -712,7 +711,7 @@ class Connection:
     workspace's Stripe key. It never carries the credentials themselves."""
 
     id: str
-    app: str
+    app_id: str
     """The app's id, such as ``"stripe"``."""
     app_name: str = ""
     name: str = ""
@@ -725,8 +724,7 @@ class Connection:
     in_use: bool = False
     """Whether it is the one the key's member's runs use for its app, when
     there are several."""
-    connected_by_you: bool = False
-    """Whether the key's member connected it."""
+    connected_by: Person | None = None
     last_test: ConnectionTest | None = None
     expires_at: dt.datetime | None = None
     created_at: dt.datetime | None = None
@@ -739,13 +737,13 @@ class Connection:
         last_test = raw.get("last_test")
         return cls(
             id=str(raw.get("id") or ""),
-            app=str(raw.get("app") or ""),
+            app_id=str(raw.get("app_id") or ""),
             app_name=str(raw.get("app_name") or ""),
             name=str(raw.get("name") or ""),
             status=str(raw.get("status") or ""),
             sharing=str(raw.get("sharing") or ""),
             in_use=raw.get("in_use") is True,
-            connected_by_you=raw.get("connected_by_you") is True,
+            connected_by=Person.from_api(raw.get("connected_by")),
             last_test=(
                 ConnectionTest.from_api(last_test)
                 if isinstance(last_test, Mapping)
@@ -756,20 +754,6 @@ class Connection:
             updated_at=parse_datetime(raw.get("updated_at")),
             raw=raw,
         )
-
-
-@dataclass(frozen=True)
-class DeletedConnection:
-    """The connection a delete removed."""
-
-    id: str
-    app: str = ""
-    raw: dict[str, Any] = field(default_factory=dict, repr=False, compare=False)
-
-    @classmethod
-    def from_api(cls, data: Mapping[str, Any]) -> DeletedConnection:
-        raw = dict(data)
-        return cls(id=str(raw.get("id") or ""), app=str(raw.get("app") or ""), raw=raw)
 
 
 @dataclass(frozen=True)
@@ -824,8 +808,7 @@ class App:
         credentials = raw.get("credentials")
         return cls(
             id=str(raw.get("id") or ""),
-            # Searching names it display_name, looking it up name.
-            name=str(raw.get("name") or raw.get("display_name") or ""),
+            name=str(raw.get("name") or ""),
             description=str(raw.get("description") or ""),
             categories=_texts(raw.get("categories")),
             connected=_optional_bool(raw.get("connected")),
@@ -841,42 +824,71 @@ class App:
 
 
 @dataclass(frozen=True)
-class Action:
-    """Something a workflow's step can do in an app, such as
-    ``"slack_send_direct_message"``.
+class Parameter:
+    """A parameter an action or a trigger takes. Anything more Lodol says
+    of it (its options, its default) is in ``raw``."""
 
-    ``actions.get`` gives the whole of it, with ``path`` (what a program
-    calls) and each parameter in ``raw["parameters"]``; ``apps.actions``
-    and ``actions.search`` give a summary.
-    """
-
-    id: str
-    app_name: str = ""
+    name: str
+    type: str = ""
+    required: bool = False
     description: str = ""
-    app: str | None = None
-    """The app's id, when the answer says it."""
-    path: str | None = None
-    """What a program's ``api.request`` calls, such as
-    ``"/actions/library/stripe/create-coupon"``. Only ``actions.get`` says."""
-    parameters: list[str] = field(default_factory=list, hash=False)
-    """Its parameters' names, where the answer lists them."""
     raw: dict[str, Any] = field(default_factory=dict, repr=False, compare=False)
 
     @classmethod
-    def from_api(cls, data: Mapping[str, Any], *, app: str | None = None) -> Action:
+    def from_api(cls, data: Mapping[str, Any]) -> Parameter:
         raw = dict(data)
-        parameters = raw.get("parameters")
-        names = [
-            str(item.get("name") or "") if isinstance(item, Mapping) else str(item)
-            for item in (parameters if isinstance(parameters, list) else [])
-        ]
+        return cls(
+            name=str(raw.get("name") or ""),
+            type=str(raw.get("type") or ""),
+            required=raw.get("required") is True,
+            description=str(raw.get("description") or ""),
+            raw=raw,
+        )
+
+
+def _parameters(value: Any) -> list[Parameter] | None:
+    if not isinstance(value, list):
+        return None
+    return [Parameter.from_api(item) for item in _objects(value)]
+
+
+@dataclass(frozen=True)
+class Action:
+    """Something a workflow's step can do in an app, such as
+    ``"stripe_create_coupon"``.
+
+    ``actions.get`` gives the whole of it: its ``path``, its ``parameters``
+    and what it returns (``returns``, a JSON schema). ``apps.actions`` and
+    ``actions.search`` give a summary, with ``None`` for those.
+    """
+
+    id: str
+    app_id: str = ""
+    app_name: str = ""
+    description: str = ""
+    connected: bool | None = None
+    """Whether the key's member has connected its app, where the answer
+    says."""
+    path: str | None = None
+    """How a workflow names the action, such as
+    ``"/actions/library/stripe/create-coupon"``."""
+    parameters: list[Parameter] | None = field(default=None, hash=False)
+    returns: dict[str, Any] | None = field(default=None, repr=False, hash=False)
+    raw: dict[str, Any] = field(default_factory=dict, repr=False, compare=False)
+
+    @classmethod
+    def from_api(cls, data: Mapping[str, Any]) -> Action:
+        raw = dict(data)
+        returns = raw.get("returns")
         return cls(
             id=str(raw.get("id") or ""),
-            app_name=str(raw.get("application") or ""),
+            app_id=str(raw.get("app_id") or ""),
+            app_name=str(raw.get("app_name") or ""),
             description=str(raw.get("description") or ""),
-            app=_optional_str(raw.get("app")) or app,
+            connected=_optional_bool(raw.get("connected")),
             path=_optional_str(raw.get("path")),
-            parameters=names,
+            parameters=_parameters(raw.get("parameters")),
+            returns=dict(returns) if isinstance(returns, Mapping) else None,
             raw=raw,
         )
 
@@ -884,29 +896,38 @@ class Action:
 @dataclass(frozen=True)
 class Trigger:
     """Something that can start a workflow, such as a new payment in Stripe.
-    Its parameters, in full, are in ``raw["params"]``."""
+
+    ``triggers.get`` gives its ``parameters`` and ``outputs``;
+    ``triggers.search`` and ``apps.triggers`` a summary, with ``None`` for
+    those.
+    """
 
     id: str
     name: str = ""
+    app_id: str = ""
+    app_name: str = ""
     description: str = ""
-    parameters: list[str] = field(default_factory=list, hash=False)
-    """Its parameters' names, in the order a program gives them."""
-    outputs: dict[str, str] = field(default_factory=dict, hash=False)
+    parameters: list[Parameter] | None = field(default=None, hash=False)
+    outputs: dict[str, str] | None = field(default=None, hash=False)
     """What each event it catches holds, by name, with what it means."""
     raw: dict[str, Any] = field(default_factory=dict, repr=False, compare=False)
 
     @classmethod
     def from_api(cls, data: Mapping[str, Any]) -> Trigger:
         raw = dict(data)
-        output = _mapping(raw.get("output"))
+        output = raw.get("output")
         return cls(
             id=str(raw.get("id") or ""),
-            name=str(raw.get("display_name") or raw.get("name") or ""),
+            name=str(raw.get("name") or ""),
+            app_id=str(raw.get("app_id") or ""),
+            app_name=str(raw.get("app_name") or ""),
             description=str(raw.get("description") or ""),
-            parameters=[
-                str(item.get("name") or "") for item in _objects(raw.get("params"))
-            ],
-            outputs={str(key): str(value) for key, value in output.items()},
+            parameters=_parameters(raw.get("parameters")),
+            outputs=(
+                {str(key): str(value) for key, value in output.items()}
+                if isinstance(output, Mapping)
+                else None
+            ),
             raw=raw,
         )
 
@@ -915,148 +936,46 @@ class Trigger:
 
 
 @dataclass(frozen=True)
-class WorkflowSwitch:
-    """A workflow that starts from its own trigger or schedule, just turned
-    on or off (``workflows.turn_on``, ``workflows.turn_off``)."""
-
-    id: str
-    name: str = ""
-    on: bool = False
-    was_on: bool | None = None
-    """Whether it was on before. Only turning it off says."""
-    url: str | None = None
-    raw: dict[str, Any] = field(default_factory=dict, repr=False, compare=False)
-
-    @classmethod
-    def from_api(cls, data: Mapping[str, Any]) -> WorkflowSwitch:
-        raw = dict(data)
-        return cls(
-            id=str(raw.get("workflow_id") or raw.get("id") or ""),
-            name=str(raw.get("name") or ""),
-            on=raw.get("on") is True,
-            was_on=_optional_bool(raw.get("was_on")),
-            url=_optional_str(raw.get("url")),
-            raw=raw,
-        )
-
-
-@dataclass(frozen=True)
-class WorkflowCopy:
-    """A copy ``workflows.duplicate`` made: a new workflow, with its own
-    ``id``. ``workflows.get(copy)`` has the rest of it."""
-
-    id: str
-    name: str = ""
-    url: str | None = None
-    folder_id: str | None = None
-    """The folder it is in, the original's; ``None`` at the top level."""
-    copied_from: str | None = None
-    """The original's id."""
-    apps_to_connect: list[str] = field(default_factory=list, hash=False)
-    raw: dict[str, Any] = field(default_factory=dict, repr=False, compare=False)
-
-    @classmethod
-    def from_api(cls, data: Mapping[str, Any]) -> WorkflowCopy:
-        raw = dict(data)
-        original = _mapping(raw.get("copied_from"))
-        return cls(
-            id=str(raw.get("workflow_id") or raw.get("id") or ""),
-            name=str(raw.get("name") or ""),
-            url=_optional_str(raw.get("url")),
-            folder_id=_optional_str(raw.get("folder_id")),
-            copied_from=_optional_str(original.get("workflow_id")),
-            apps_to_connect=_texts(raw.get("apps_to_connect")),
-            raw=raw,
-        )
-
-
-@dataclass(frozen=True)
-class RestoredWorkflow:
-    """A workflow ``workflows.restore`` brought back from the Trash, with
-    the ``id`` it had."""
-
-    id: str
-    name: str = ""
-    url: str | None = None
-    versions_restored: int = 0
-    on: bool = False
-    """Whether it is listening again: a workflow that was on when it was
-    deleted is turned back on when it can be."""
-    raw: dict[str, Any] = field(default_factory=dict, repr=False, compare=False)
-
-    @classmethod
-    def from_api(cls, data: Mapping[str, Any]) -> RestoredWorkflow:
-        raw = dict(data)
-        return cls(
-            id=str(raw.get("workflow_id") or raw.get("id") or ""),
-            name=str(raw.get("name") or ""),
-            url=_optional_str(raw.get("url")),
-            versions_restored=_optional_int(raw.get("versions_restored")) or 0,
-            on=raw.get("trigger_on") is True,
-            raw=raw,
-        )
-
-
-@dataclass(frozen=True)
 class WorkflowVersion:
     """One saved version of a workflow. ``id`` is what ``Run.version_id``
     and ``Workflow.version_id`` name."""
 
     id: str
+    workflow_id: str = ""
     number: int | None = None
     """1 for the first version saved, counting up."""
+    name: str | None = None
+    """What a person called the version, such as ``"Before the new form"``;
+    ``None`` when nobody did."""
+    workflow_name: str = ""
+    """The workflow's name as this version had it."""
     current: bool = False
     """Whether it is the version that runs now."""
-    name: str | None = None
-    """The name a person gave it, such as ``"Before the new form"``."""
     saved_at: dt.datetime | None = None
-    saved_by: str | None = None
-    """Who saved it, by name."""
+    saved_by: Person | None = None
     raw: dict[str, Any] = field(default_factory=dict, repr=False, compare=False)
 
     @classmethod
     def from_api(cls, data: Mapping[str, Any]) -> WorkflowVersion:
         raw = dict(data)
         return cls(
-            id=str(raw.get("version_id") or ""),
-            number=_optional_int(raw.get("version")),
+            id=str(raw.get("id") or ""),
+            workflow_id=str(raw.get("workflow_id") or ""),
+            number=_optional_int(raw.get("number")),
+            name=_optional_str(raw.get("name")),
+            workflow_name=str(raw.get("workflow_name") or ""),
             current=raw.get("current") is True,
-            name=_optional_str(raw.get("version_name")),
             saved_at=parse_datetime(raw.get("saved_at")),
-            saved_by=_optional_str(raw.get("saved_by")),
+            saved_by=Person.from_api(raw.get("saved_by")),
             raw=raw,
         )
-
-
-@dataclass(frozen=True)
-class NextRuns:
-    """When a workflow that runs on a schedule runs next
-    (``workflows.next_runs``). Each schedule, with its time zone and its
-    times as a person reads them, is in ``raw["schedules"]``."""
-
-    times: list[dt.datetime] = field(default_factory=list, hash=False)
-    """Its next run times, soonest first, across all its schedules."""
-    on: bool | None = None
-    """Whether it is on. One that is off won't run at these times until it
-    is turned on."""
-    raw: dict[str, Any] = field(default_factory=dict, repr=False, compare=False)
-
-    @classmethod
-    def from_api(cls, data: Mapping[str, Any]) -> NextRuns:
-        raw = dict(data)
-        times = [
-            moment
-            for schedule in _objects(raw.get("schedules"))
-            for run in _objects(schedule.get("runs"))
-            if (moment := parse_datetime(run.get("at"))) is not None
-        ]
-        return cls(times=sorted(times), on=_optional_bool(raw.get("on")), raw=raw)
 
 
 @dataclass(frozen=True)
 class WorkflowSettings:
     """Who hears when a workflow fails, and when it turns itself off."""
 
+    workflow_id: str = ""
     tell_person_it_runs_as: bool = True
     """Whether the person a failing run ran as is told it failed."""
     also_tell: list[str] = field(default_factory=list, hash=False)
@@ -1064,24 +983,24 @@ class WorkflowSettings:
     turn_off_after_failures: int | None = None
     """It turns itself off after its trigger or schedule starts this many
     runs in a row that fail; 0 for never."""
-    can_change: bool = False
-    """Whether the key's member may change these."""
+    turned_off_for_failing: dict[str, Any] | None = field(default=None, hash=False)
+    """When it turned itself off for failing, how many runs in a row
+    failed, the last error and the last run's id; ``None`` when it hasn't
+    (or has been turned on since)."""
     raw: dict[str, Any] = field(default_factory=dict, repr=False, compare=False)
 
     @classmethod
     def from_api(cls, data: Mapping[str, Any]) -> WorkflowSettings:
         raw = dict(data)
-        also_tell = raw.get("also_tell")
+        turned_off = raw.get("turned_off_for_failing")
         return cls(
+            workflow_id=str(raw.get("workflow_id") or ""),
             tell_person_it_runs_as=raw.get("tell_person_it_runs_as") is not False,
-            # Lodol takes them as email addresses, and answers with each
-            # person's name and address.
-            also_tell=[
-                str(item.get("email") or "") if isinstance(item, Mapping) else str(item)
-                for item in (also_tell if isinstance(also_tell, list) else [])
-            ],
+            also_tell=_texts(raw.get("also_tell")),
             turn_off_after_failures=_optional_int(raw.get("turn_off_after_failures")),
-            can_change=raw.get("can_change") is True,
+            turned_off_for_failing=(
+                dict(turned_off) if isinstance(turned_off, Mapping) else None
+            ),
             raw=raw,
         )
 
@@ -1091,54 +1010,53 @@ class WorkflowSettings:
 
 @dataclass(frozen=True)
 class TableRow:
-    """One row of a table Value: its cells by column name, and where it is.
+    """One row of a table Value: its cells by column name (``data``), and
+    where it is (``index``).
 
-    Give it back as it is to ``values.replace_row`` or ``values.remove_row``:
+    Give it back as ``values.rows`` gave it to ``values.replace_row`` or
+    ``values.remove_row``:
     a row someone changed since it was read is then left alone.
     """
 
     index: int
-    row: dict[str, Any] = field(default_factory=dict, hash=False)
+    data: dict[str, Any] = field(default_factory=dict, hash=False)
 
     @classmethod
     def from_api(cls, data: Mapping[str, Any]) -> TableRow:
-        row = data.get("row")
+        cells = data.get("data")
         return cls(
             index=_optional_int(data.get("index")) or 0,
-            row=dict(row) if isinstance(row, Mapping) else {},
+            data=dict(cells) if isinstance(cells, Mapping) else {},
         )
 
 
 @dataclass(frozen=True)
 class Value:
     """Something workflows keep between runs, which they read as
-    ``@values.NAME``: a single value (``kind`` ``"text"``, ``"number"`` and
-    so on), or a table of rows (``kind`` ``"table"``).
+    ``@values.NAME``: a single value (``type`` ``"text"``, ``"number"``,
+    ``"boolean"``, ``"list"`` or ``"object"``, or ``None`` when it holds
+    nothing) or a table of rows (``type``
+    ``"table"``, with ``columns`` and ``row_count``; ``values.rows`` lists
+    its rows).
 
-    ``values.get`` gives what it holds: ``value``, or a table's ``rows``.
-    ``values.list`` gives a summary, with ``preview`` in place of ``value``
-    and no ``rows``. A secret is listed by name alone, with no ``id``: it is
-    set in Lodol.
+    ``values.get`` gives a single value's ``value``; ``values.list``
+    leaves it out, and ``updated_at``. Secrets aren't listed: they are set
+    in Lodol.
     """
 
     id: str
     name: str
-    kind: str = ""
+    type: str | None = None
     value: Any = field(default=None, hash=False)
-    preview: str | None = None
-    """What it holds, shortened, in a list."""
     columns: list[str] = field(default_factory=list, hash=False)
     """A table's columns, in order."""
     row_count: int | None = None
     """How many rows a table has."""
-    rows: list[TableRow] | None = field(default=None, repr=False, hash=False)
-    """A table's rows, as many as were asked for; ``None`` where the answer
-    didn't include them."""
     applies_to: str | None = None
     """``"all_workflows"`` or ``"chosen_workflows"``."""
     workflow_ids: list[str] = field(default_factory=list, hash=False)
-    """The chosen workflows it applies to, those the key's member can see;
-    ``raw["other_workflows"]`` counts the rest."""
+    """The chosen workflows it applies to, those the key's member can see.
+    Their names are in ``raw["workflows"]``."""
     workflows_can_change: bool | None = None
     """Whether running workflows may change it, as well as read it."""
     updated_at: dt.datetime | None = None
@@ -1147,29 +1065,21 @@ class Value:
     @property
     def is_table(self) -> bool:
         """Whether it is a table of rows."""
-        return self.kind == "table" or self.row_count is not None
+        return self.type == "table"
 
     @classmethod
     def from_api(cls, data: Mapping[str, Any]) -> Value:
         raw = dict(data)
-        rows = raw.get("rows")
         return cls(
-            id=str(raw.get("value_id") or raw.get("id") or ""),
+            id=str(raw.get("id") or ""),
             name=str(raw.get("name") or ""),
-            kind=str(raw.get("kind") or ""),
+            type=_optional_str(raw.get("type")),
             value=raw.get("value"),
-            preview=_optional_str(raw.get("preview")),
             columns=_texts(raw.get("columns")),
             row_count=_optional_int(raw.get("row_count")),
-            rows=(
-                [TableRow.from_api(row) for row in _objects(rows)]
-                if isinstance(rows, list)
-                else None
-            ),
             applies_to=_optional_str(raw.get("applies_to")),
             workflow_ids=[
-                str(item.get("workflow_id") or "")
-                for item in _objects(raw.get("workflows"))
+                str(item.get("id") or "") for item in _objects(raw.get("workflows"))
             ],
             workflows_can_change=_optional_bool(raw.get("workflows_can_change")),
             updated_at=parse_datetime(raw.get("updated_at")),
@@ -1179,98 +1089,71 @@ class Value:
 
 @dataclass(frozen=True)
 class FolderItem:
-    """Something in a folder: a ``"workflow"``, a ``"folder"``, or another
-    kind of thing Lodol keeps in folders (a ``"document"``, a
-    ``"website"``)."""
+    """A workflow or folder in a folder, or one a move moved. ``type`` says
+    which: ``"workflow"`` or ``"folder"``."""
 
-    kind: str
+    type: str
     id: str
     name: str = ""
     url: str | None = None
 
     @classmethod
-    def from_api(cls, data: Mapping[str, Any], kind: str) -> FolderItem:
+    def from_api(cls, data: Mapping[str, Any], type_: str | None = None) -> FolderItem:
         return cls(
-            kind=kind,
-            id=str(data.get(f"{kind}_id") or data.get("id") or ""),
+            type=str(type_ or data.get("type") or ""),
+            id=str(data.get("id") or ""),
             name=str(data.get("name") or ""),
             url=_optional_str(data.get("url")),
         )
-
-
-# The lists a folder's contents come in, and the kind of thing in each.
-_CONTENTS = (
-    ("subfolders", "folder"),
-    ("workflows", "workflow"),
-    ("documents", "document"),
-    ("websites", "website"),
-)
 
 
 @dataclass(frozen=True)
 class Folder:
     """A folder of workflows (and other folders).
 
-    ``folders.get`` says what is in it (``contents``); ``folders.list``
-    says how many workflows it holds (``workflow_count``).
+    ``folders.get`` and the calls that answer with one folder say what is
+    in it (``folders`` and ``workflows``); ``folders.list`` has ``None`` for
+    those, and says how many (``folder_count``, ``workflow_count``).
     """
 
     id: str
     name: str
     path: str = ""
     """Its place, as in ``"Clients / Acme"``."""
-    parent_id: str | None = None
+    parent_folder_id: str | None = None
     """The folder it is in; ``None`` at the top level."""
     url: str | None = None
     workflow_count: int | None = None
-    contents: list[FolderItem] | None = field(default=None, hash=False)
+    folder_count: int | None = None
+    folders: list[FolderItem] | None = field(default=None, hash=False)
+    """The folders in it."""
+    workflows: list[FolderItem] | None = field(default=None, hash=False)
+    """The workflows in it."""
     raw: dict[str, Any] = field(default_factory=dict, repr=False, compare=False)
 
     @classmethod
     def from_api(cls, data: Mapping[str, Any]) -> Folder:
         raw = dict(data)
-        # Looking one up answers with the folder, and what's in it beside it.
-        folder = _mapping(raw.get("folder")) or raw
-        contents: list[FolderItem] | None = None
-        if "folder" in raw:
-            contents = [
-                FolderItem.from_api(item, kind)
-                for key, kind in _CONTENTS
-                for item in _objects(raw.get(key))
-            ]
+        folders = raw.get("folders")
+        workflows = raw.get("workflows")
         return cls(
-            id=str(folder.get("folder_id") or folder.get("id") or ""),
-            name=str(folder.get("name") or ""),
-            path=str(folder.get("path") or ""),
-            parent_id=_optional_str(folder.get("parent_folder_id")),
-            url=_optional_str(folder.get("url")),
-            workflow_count=_optional_int(folder.get("workflows")),
-            contents=contents,
-            raw=raw,
-        )
-
-    @property
-    def workflows(self) -> list[FolderItem]:
-        """The workflows in it, when ``contents`` says."""
-        return [item for item in self.contents or [] if item.kind == "workflow"]
-
-
-@dataclass(frozen=True)
-class DeletedFolder:
-    """The folder a delete moved to the Trash, with all it held."""
-
-    id: str
-    name: str = ""
-    restorable_until: dt.datetime | None = None
-    raw: dict[str, Any] = field(default_factory=dict, repr=False, compare=False)
-
-    @classmethod
-    def from_api(cls, data: Mapping[str, Any]) -> DeletedFolder:
-        raw = dict(data)
-        return cls(
-            id=str(raw.get("folder_id") or raw.get("id") or ""),
+            id=str(raw.get("id") or ""),
             name=str(raw.get("name") or ""),
-            restorable_until=parse_datetime(raw.get("restorable_until")),
+            path=str(raw.get("path") or ""),
+            parent_folder_id=_optional_str(raw.get("parent_folder_id")),
+            url=_optional_str(raw.get("url")),
+            workflow_count=_optional_int(raw.get("workflow_count")),
+            folder_count=_optional_int(raw.get("folder_count")),
+            folders=(
+                [FolderItem.from_api(item, "folder") for item in _objects(folders)]
+                if isinstance(folders, list)
+                else None
+            ),
+            workflows=(
+                [FolderItem.from_api(item, "workflow") for item in _objects(workflows)]
+                if isinstance(workflows, list)
+                else None
+            ),
             raw=raw,
         )
 
@@ -1280,30 +1163,28 @@ class TrashItem:
     """Something in the Trash, which can be restored until
     ``restorable_until`` and is deleted for good after."""
 
-    kind: str
+    type: str
     """``"workflow"`` or ``"folder"`` (with what it held)."""
     id: str
     name: str = ""
     deleted_at: dt.datetime | None = None
-    deleted_by: str | None = None
-    """Who deleted it, by name."""
+    deleted_by: Person | None = None
     restorable_until: dt.datetime | None = None
-    goes_back_to: str = ""
+    restores_to: str = ""
     """Where restoring it puts it: a folder's path, or ``"the top level"``."""
     raw: dict[str, Any] = field(default_factory=dict, repr=False, compare=False)
 
     @classmethod
     def from_api(cls, data: Mapping[str, Any]) -> TrashItem:
         raw = dict(data)
-        kind = str(raw.get("type") or "")
         return cls(
-            kind=kind,
-            id=str(raw.get(f"{kind}_id") or raw.get("id") or ""),
+            type=str(raw.get("type") or ""),
+            id=str(raw.get("id") or ""),
             name=str(raw.get("name") or ""),
             deleted_at=parse_datetime(raw.get("deleted_at")),
-            deleted_by=_optional_str(raw.get("deleted_by")),
-            restorable_until=parse_datetime(raw.get("deleted_for_good_at")),
-            goes_back_to=str(raw.get("goes_back_to") or ""),
+            deleted_by=Person.from_api(raw.get("deleted_by")),
+            restorable_until=parse_datetime(raw.get("restorable_until")),
+            restores_to=str(raw.get("restores_to") or ""),
             raw=raw,
         )
 

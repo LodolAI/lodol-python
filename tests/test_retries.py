@@ -39,7 +39,7 @@ def test_a_read_that_hits_a_server_error_is_retried(
 ) -> None:
     api.queue(respond(500, {"error": "temporary"}), respond(200, {"workflows": []}))
 
-    assert client.workflows.list() == []
+    assert list(client.workflows.list()) == []
 
     assert len(api.requests) == 2
     # The first backoff: half a second, less up to a quarter for jitter.
@@ -52,7 +52,7 @@ def test_gives_up_after_max_retries(
     api.queue(*[respond(503, {"error": "Down for a moment"})] * 3)
 
     with pytest.raises(InternalServerError, match="Down for a moment") as exc:
-        client.workflows.list()
+        list(client.workflows.list())
 
     assert exc.value.status_code == 503
     assert len(api.requests) == 3
@@ -66,7 +66,7 @@ def test_max_retries_zero_sends_once(api: FakeAPI, clock: FakeClock) -> None:
     api.queue(respond(500, {"error": "temporary"}))
 
     with pytest.raises(InternalServerError):
-        client.workflows.list()
+        list(client.workflows.list())
 
     assert len(api.requests) == 1
 
@@ -99,7 +99,7 @@ def test_a_timeout_names_the_time_the_request_was_given(
     # deadline; the error says what they had.
     api.queue(httpx2.ReadTimeout("slow"))
 
-    request = _transport.APIRequest("GET", "/executions/683b")
+    request = _transport.APIRequest("GET", "/runs/683b")
     with pytest.raises(APITimeoutError, match="within 2.5 seconds"):
         client._send(request, max_retries=0, timeout=2.5)
 
@@ -125,7 +125,7 @@ def test_a_write_without_a_key_isnt_retried_after_a_timeout(
 def test_a_read_is_retried_after_a_timeout(client: Lodol, api: FakeAPI) -> None:
     api.queue(httpx2.ReadTimeout("slow"), respond(200, {"workflows": []}))
 
-    assert client.workflows.list() == []
+    assert list(client.workflows.list()) == []
 
 
 def test_a_connection_that_keeps_failing_says_where_it_was_going(
@@ -134,20 +134,11 @@ def test_a_connection_that_keeps_failing_says_where_it_was_going(
     api.queue(*[httpx2.ConnectError("refused")] * 3)
 
     with pytest.raises(APIConnectionError) as exc:
-        client.workflows.list()
+        list(client.workflows.list())
 
     assert not isinstance(exc.value, APITimeoutError)
     assert "Couldn't reach Lodol at https://api-prod.lodol.com/api/v1" in str(exc.value)
     assert "GET /workflows" in str(exc.value)
-
-
-def test_a_delete_is_never_sent_twice(client: Lodol, api: FakeAPI) -> None:
-    api.queue(respond(500, {"error": "Failed to delete workflow"}))
-
-    with pytest.raises(InternalServerError):
-        client.workflows.delete("665f")
-
-    assert len(api.requests) == 1
 
 
 def test_a_delete_that_never_left_is_retried(client: Lodol, api: FakeAPI) -> None:
@@ -164,7 +155,7 @@ def test_waits_out_a_rate_limit_as_long_as_asked(
         respond(200, {"workflows": []}),
     )
 
-    client.workflows.list()
+    list(client.workflows.list())
 
     assert clock.sleeps == [7.0]
 
@@ -175,7 +166,7 @@ def test_a_rate_limit_that_wont_clear_soon_is_reported_at_once(
     api.queue(respond(429, {"error": "Slow down"}, {"Retry-After": "120"}))
 
     with pytest.raises(RateLimitError) as exc:
-        client.workflows.list()
+        list(client.workflows.list())
 
     assert exc.value.retry_after == 120.0
     assert clock.sleeps == []
@@ -187,7 +178,7 @@ def test_a_rate_limit_that_persists_is_raised_after_retries(
     api.queue(*[respond(429, {"error": "Slow down"}, {"Retry-After": "1"})] * 3)
 
     with pytest.raises(RateLimitError):
-        client.workflows.list()
+        list(client.workflows.list())
 
     assert clock.sleeps == [1.0, 1.0]
 
@@ -294,7 +285,7 @@ def test_reads_retry_after_given_as_a_date(
         respond(200, {"workflows": []}),
     )
 
-    client.workflows.list()
+    list(client.workflows.list())
 
     assert 27 <= clock.sleeps[0] <= 30
 
@@ -306,7 +297,7 @@ def test_an_unreadable_retry_after_falls_back_to_backoff(
         respond(503, headers={"Retry-After": "soon"}), respond(200, {"workflows": []})
     )
 
-    client.workflows.list()
+    list(client.workflows.list())
 
     assert 0.375 <= clock.sleeps[0] <= 0.5
 
@@ -314,7 +305,7 @@ def test_an_unreadable_retry_after_falls_back_to_backoff(
 def test_a_request_timeout_is_retried(client: Lodol, api: FakeAPI) -> None:
     api.queue(respond(408), respond(200, {"workflows": []}))
 
-    assert client.workflows.list() == []
+    assert list(client.workflows.list()) == []
 
 
 def test_retries_are_logged(
@@ -323,7 +314,7 @@ def test_retries_are_logged(
     api.queue(respond(503), respond(200, {"workflows": []}))
 
     with caplog.at_level(logging.INFO, logger="lodol"):
-        client.workflows.list()
+        list(client.workflows.list())
 
     assert "GET /workflows failed (HTTP 503); trying again in" in caplog.text
     assert "(retry 1 of 2)" in caplog.text
@@ -352,7 +343,7 @@ def test_error_responses_carry_the_servers_message_and_code(
     )
 
     with pytest.raises(PermissionDeniedError) as exc:
-        client.workflows.list()
+        list(client.workflows.list())
 
     assert str(exc.value).startswith("This workspace only accepts")
     assert exc.value.code == "ip_not_allowed"
@@ -373,7 +364,7 @@ def test_a_lodol_local_without_a_licence(client: Lodol, api: FakeAPI) -> None:
     )
 
     with pytest.raises(PaymentRequiredError, match="needs a licence"):
-        client.workflows.list()
+        list(client.workflows.list())
 
 
 def test_an_html_error_page_isnt_the_message(client: Lodol, api: FakeAPI) -> None:
@@ -382,7 +373,7 @@ def test_an_html_error_page_isnt_the_message(client: Lodol, api: FakeAPI) -> Non
     client.max_retries = 0
 
     with pytest.raises(InternalServerError) as exc:
-        client.workflows.list()
+        list(client.workflows.list())
 
     assert str(exc.value) == "Lodol answered with HTTP 502 Bad Gateway"
     assert "<html>" in exc.value.body
@@ -395,7 +386,7 @@ def test_an_unexpected_status_is_still_an_api_error(
     api.queue(respond(418, {"error": "I'm a teapot"}))
 
     with pytest.raises(APIStatusError) as exc:
-        client.workflows.list()
+        list(client.workflows.list())
 
     assert type(exc.value) is APIStatusError
     assert exc.value.status_code == 418
@@ -409,14 +400,14 @@ def test_a_redirect_says_lodol_moved(client: Lodol, api: FakeAPI) -> None:
     )
 
     with pytest.raises(APIStatusError, match="set base_url to the new address"):
-        client.workflows.list()
+        list(client.workflows.list())
 
 
 def test_a_success_that_isnt_json(client: Lodol, api: FakeAPI) -> None:
     api.queue(httpx2.Response(200, text="<html>Login</html>"))
 
     with pytest.raises(APIResponseValidationError, match="isn't JSON"):
-        client.workflows.list()
+        list(client.workflows.list())
 
 
 @pytest.mark.parametrize(
@@ -448,7 +439,7 @@ def test_debug_logging_shows_each_request_and_replays(
     with caplog.at_level(logging.DEBUG, logger="lodol"):
         client.workflows.run("665f", idempotency_key="k1")
 
-    assert "POST /workflows/665f/run-async -> 202 in" in caplog.text
+    assert "POST /workflows/665f/run -> 202 in" in caplog.text
     assert "(replayed: this request was already done)" in caplog.text
 
 
@@ -513,14 +504,24 @@ def test_a_rate_limited_request_of_any_kind_is_retried(
     assert clock.sleeps == [3.0, 3.0]
 
 
-def test_a_delete_without_a_key_isnt_sent_again(client: Lodol, api: FakeAPI) -> None:
-    """A workflow's or a run's delete takes no key, so it's never resent."""
+@pytest.mark.parametrize("thing", ["workflows", "runs"])
+def test_a_delete_is_sent_again_under_its_key(
+    client: Lodol, api: FakeAPI, clock: FakeClock, thing: str
+) -> None:
+    """Every delete carries a key, so passing trouble is ridden out."""
+    gone = {"id": "665f", "deleted": True, "restorable_until": None}
+    api.queue(respond(500, {"error": "temporary"}), respond(200, gone))
+
+    assert getattr(client, thing).delete("665f").id == "665f"
+
+    first, second = api.requests
+    assert first.headers["Idempotency-Key"] == second.headers["Idempotency-Key"]
+
     api.queue(respond(500, {"error": "temporary"}))
-
     with pytest.raises(InternalServerError):
-        client.workflows.delete("665f")
-
-    assert len(api.requests) == 1
+        client.request("DELETE", f"/{thing}/665f")
+    # request() sends no key unless given one, so it isn't sent again.
+    assert len(api.requests) == 3
 
 
 @pytest.mark.parametrize("method", ["POST", "PUT", "PATCH", "DELETE"])
@@ -557,7 +558,7 @@ def test_a_certificate_that_cant_be_verified_isnt_retried(
     api.queue(failure)
 
     with pytest.raises(APIConnectionError, match="set SSL_CERT_FILE"):
-        client.workflows.list()
+        list(client.workflows.list())
 
     assert len(api.requests) == 1
 
@@ -566,7 +567,7 @@ def test_an_answer_that_cant_be_read(client: Lodol, api: FakeAPI) -> None:
     api.queue(httpx2.DecodingError("bad gzip"))
 
     with pytest.raises(APIConnectionError, match="couldn't be read: bad gzip"):
-        client.workflows.list()
+        list(client.workflows.list())
 
 
 def test_the_same_inputs_are_sent_the_same_way(client: Lodol, api: FakeAPI) -> None:
@@ -658,7 +659,7 @@ def test_notes_the_workspaces_request_allowance(client: Lodol, api: FakeAPI) -> 
         )
     )
 
-    client.workflows.list()
+    list(client.workflows.list())
 
     assert client._rate_limit == _transport.RateLimit(limit=5, remaining=3, reset=41.0)
 

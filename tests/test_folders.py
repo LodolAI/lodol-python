@@ -7,43 +7,42 @@ from collections.abc import Callable
 
 import pytest
 
-from lodol import (
-    DeletedFolder,
-    Folder,
-    FolderItem,
-    Lodol,
-    TrashItem,
-    Workflow,
-)
+from lodol import Deleted, Folder, FolderItem, Lodol, Person, TrashItem, Workflow
 from tests.conftest import FakeAPI, respond
 
-FOLDER = {
-    "folder_id": "6b10",
+FOLDER: dict[str, object] = {
+    "id": "6b10",
     "name": "Invoices",
     "path": "Invoices",
     "parent_folder_id": None,
     "url": "https://app.lodol.com/workflows?folderId=6b10",
+    "workflow_count": 1,
+    "folder_count": 1,
 }
+UNTIL = "2026-12-30T09:00:00+00:00"
 
 
 def test_list(client: Lodol, api: FakeAPI) -> None:
     api.queue(
-        respond(200, {"folders": [{**FOLDER, "workflows": 3}], "next_offset": 1}),
-        respond(200, {"folders": [], "next_offset": None}),
+        respond(200, {"folders": [FOLDER], "next_cursor": "1"}),
+        respond(200, {"folders": [], "next_cursor": None}),
     )
 
     folders = list(client.folders.list(search="inv"))
 
-    assert api.sent(0)[2] == {"limit": "100", "offset": "0", "query": "inv"}
+    assert api.sent(0)[2] == {"search": "inv", "limit": "100"}
+    assert api.sent(1)[2] == {"search": "inv", "limit": "100", "cursor": "1"}
     assert folders == [
         Folder(
             id="6b10",
             name="Invoices",
             path="Invoices",
-            url=FOLDER["url"],
-            workflow_count=3,
+            url="https://app.lodol.com/workflows?folderId=6b10",
+            workflow_count=1,
+            folder_count=1,
         )
     ]
+    assert folders[0].workflows is None and "by name" in repr(client.folders.list())
 
 
 def test_get_says_whats_in_it(client: Lodol, api: FakeAPI) -> None:
@@ -51,34 +50,31 @@ def test_get_says_whats_in_it(client: Lodol, api: FakeAPI) -> None:
         respond(
             200,
             {
-                "folder": {**FOLDER, "access": "edit"},
-                "subfolders": [{"folder_id": "6b11", "name": "Paid"}],
-                "workflows": [{"workflow_id": "665f", "name": "Monthly report"}],
-                "documents": [],
-                "websites": [],
+                **FOLDER,
+                "folders": [{"id": "6b11", "name": "Paid"}],
+                "workflows": [{"id": "665f", "name": "Monthly report", "url": "u"}],
             },
         )
     )
 
     folder = client.folders.get("6b10")
 
-    assert folder.id == "6b10" and folder.name == "Invoices"
-    assert folder.contents == [
-        FolderItem(kind="folder", id="6b11", name="Paid"),
-        FolderItem(kind="workflow", id="665f", name="Monthly report"),
+    assert api.sent()[:2] == ("GET", "/folders/6b10")
+    assert folder.folders == [FolderItem(type="folder", id="6b11", name="Paid")]
+    assert folder.workflows == [
+        FolderItem(type="workflow", id="665f", name="Monthly report", url="u")
     ]
-    assert [item.id for item in folder.workflows] == ["665f"]
 
 
 def test_create_rename_and_move(client: Lodol, api: FakeAPI) -> None:
     api.queue(
-        respond(201, {**FOLDER, "folder_id": "6b11", "parent_folder_id": "6b10"}),
+        respond(201, {**FOLDER, "id": "6b11", "parent_folder_id": "6b10"}),
         respond(200, {**FOLDER, "name": "Bills"}),
         respond(
             200,
             {
                 "moved": [{"type": "workflow", "id": "665f", "name": "Monthly report"}],
-                "folder": None,
+                "folder_id": None,
             },
         ),
     )
@@ -90,37 +86,28 @@ def test_create_rename_and_move(client: Lodol, api: FakeAPI) -> None:
     )
 
     assert api.body(0) == {"name": "Paid", "parent_folder_id": "6b10"}
+    assert sub.parent_folder_id == "6b10"
     assert api.sent(1)[:2] == ("PATCH", "/folders/6b10")
     assert renamed.name == "Bills"
     assert api.body(2) == {
         "items": [{"type": "workflow", "id": "665f"}, {"type": "folder", "id": "6b11"}],
         "folder_id": None,
     }
-    assert moved == [FolderItem(kind="workflow", id="665f", name="Monthly report")]
+    assert moved == [FolderItem(type="workflow", id="665f", name="Monthly report")]
     assert all("Idempotency-Key" in request.headers for request in api.requests)
 
 
 def test_delete_and_restore(client: Lodol, api: FakeAPI) -> None:
     api.queue(
-        respond(
-            200,
-            {
-                "folder_id": "6b10",
-                "name": "Invoices",
-                "deleted": True,
-                "in_trash": True,
-                "restorable_until": "2026-12-30T09:00:00+00:00",
-            },
-        ),
-        respond(200, {**FOLDER, "restored": True}),
+        respond(200, {"id": "6b10", "deleted": True, "restorable_until": UNTIL}),
+        respond(200, FOLDER),
     )
 
     deleted = client.folders.delete("6b10")
     restored = client.folders.restore(deleted)
 
-    assert deleted == DeletedFolder(
+    assert deleted == Deleted(
         id="6b10",
-        name="Invoices",
         restorable_until=dt.datetime(2026, 12, 30, 9, tzinfo=dt.timezone.utc),
     )
     assert api.sent(0)[:2] == ("DELETE", "/folders/6b10")
@@ -130,47 +117,45 @@ def test_delete_and_restore(client: Lodol, api: FakeAPI) -> None:
 
 
 def test_trash(client: Lodol, api: FakeAPI) -> None:
+    item = {
+        "type": "workflow",
+        "id": "665f",
+        "name": "Monthly report",
+        "deleted_at": "2026-11-30T09:00:00+00:00",
+        "deleted_by": {"id": "u1", "name": "Ada"},
+        "restorable_until": UNTIL,
+        "restores_to": "Invoices",
+    }
     api.queue(
-        respond(
-            200,
-            {
-                "items": [
-                    {
-                        "type": "workflow",
-                        "workflow_id": "665f",
-                        "name": "Monthly report",
-                        "deleted_at": "2026-11-30T09:00:00+00:00",
-                        "deleted_by": "Ada",
-                        "deleted_for_good_at": "2026-12-30T09:00:00+00:00",
-                        "goes_back_to": "Invoices",
-                        "restore_with": "POST /api/v1/workflows/<workflow_id>/restore",
-                    }
-                ],
-                "has_more": False,
-            },
-        ),
-        respond(
-            200, {"workflow_id": "665f", "name": "Monthly report", "restored": True}
-        ),
+        respond(200, {"items": [item], "next_cursor": "1"}),
+        respond(200, {"items": [], "next_cursor": None}),
+        respond(200, {"id": "665f", "name": "Monthly report"}),
     )
 
-    (item,) = client.trash.list(kind="workflow", search="report", limit=10)
-    restored = client.workflows.restore(item)
+    (trashed,) = client.trash.list(type="workflow", search="report")
+    restored = client.workflows.restore(trashed)
 
     assert api.sent(0) == (
         "GET",
         "/trash",
-        {"kind": "workflow", "query": "report", "limit": "10"},
+        {"type": "workflow", "search": "report", "limit": "100"},
     )
-    assert item.kind == "workflow" and item.id == "665f"
-    assert item.restorable_until == dt.datetime(2026, 12, 30, 9, tzinfo=dt.timezone.utc)
-    assert item.goes_back_to == "Invoices"
-    assert api.sent(1)[:2] == ("POST", "/workflows/665f/restore")
-    assert restored.id == "665f"
+    assert api.sent(1)[2]["cursor"] == "1"
+    assert trashed == TrashItem(
+        type="workflow",
+        id="665f",
+        name="Monthly report",
+        deleted_at=dt.datetime(2026, 11, 30, 9, tzinfo=dt.timezone.utc),
+        deleted_by=Person(id="u1", name="Ada"),
+        restorable_until=dt.datetime(2026, 12, 30, 9, tzinfo=dt.timezone.utc),
+        restores_to="Invoices",
+    )
+    assert api.sent(2)[:2] == ("POST", "/workflows/665f/restore")
+    assert restored == Workflow(id="665f", name="Monthly report")
 
 
-FOLDER_IN_TRASH = TrashItem(kind="folder", id="6b10", name="Invoices")
-WORKFLOW_IN_TRASH = TrashItem(kind="workflow", id="665f", name="Monthly report")
+FOLDER_IN_TRASH = TrashItem(type="folder", id="6b10", name="Invoices")
+WORKFLOW_IN_TRASH = TrashItem(type="workflow", id="665f", name="Monthly report")
 
 
 @pytest.mark.parametrize(
@@ -186,12 +171,12 @@ WORKFLOW_IN_TRASH = TrashItem(kind="workflow", id="665f", name="Monthly report")
         ),
         (lambda c: c.workflows.restore(FOLDER_IN_TRASH), ValueError, "folders.restore"),
         (
-            lambda c: c.folders.get(FolderItem(kind="workflow", id="665f", name="x")),
+            lambda c: c.folders.get(FolderItem(type="workflow", id="665f", name="x")),
             ValueError,
             "not a folder",
         ),
-        (lambda c: c.trash.list(kind="document"), ValueError, "kind"),
-        (lambda c: c.trash.list(limit=500), ValueError, "limit"),
+        (lambda c: c.trash.list(type="document"), ValueError, "type"),
+        (lambda c: c.trash.list(limit=0), ValueError, "limit"),
     ],
 )
 def test_a_call_is_checked_before_anything_is_sent(
