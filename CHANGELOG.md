@@ -5,6 +5,17 @@
 ### New
 
 - **Requests with buttons of their own.** Lodol's Ask a person step (Request approval, before) can offer any buttons, such as a single Submit or Post it and Skip, with a written answer that's optional, required or left out, and text the person can change before they answer. `approvals.answer(approval, button, reply=..., draft=...)` presses one. `Approval.buttons`, `written_answer`, `draft` and `timeout_answer` say how a request is answered, and `Decision.answer` and `Decision.draft` how it was. An approval's buttons are `"Approve"` and `"Reject"`, so `answer` works on it too; `approve`, `reject` and `reply` work as before, and point to `answer` when given a request with buttons of its own. Needs Lodol with LodolAI/lodol#5701; against an older Lodol, a request reads with the buttons its kind has.
+- **Connecting apps.** `lodol.connections` lists the apps a key's member may use (`list(app=...)`), looks one up, connects an app that takes a key or other credentials (`create(app, credentials, name=..., sharing=...)`), asks the app whether it still accepts one (`test`) and removes one (`delete`), as `Connection`s, never with their credentials. `apps.get(app)` says how an app connects and which credentials it takes. Credentials an app refuses raise `BadRequestError` with `code` `"credentials_rejected"`, and an app connected by signing in raises `ConnectInBrowserError`, a kind of `BadRequestError` (`code` `"connect_in_browser"`) whose `connect_url` says where a person connects it; either way nothing is saved. They need a key with the new **See connected apps** or **Connect and remove apps** scope.
+- **Turning workflows on and off.** `workflows.turn_on(workflow)` turns on one that starts from its own trigger or schedule without running it, and `turn_off` turns it off. `Workflow.on` says whether it is on (`None` for one that runs only when started), and `workflows.next_runs` when a scheduled one runs next.
+- **The Trash.** `workflows.delete` now moves a workflow to the Trash, as Lodol does, and `workflows.restore` brings it back, with the same `id`, for 30 days (`DeletedWorkflow.restorable_until`). `lodol.trash.list()` lists what's there.
+- **Copies, versions and settings.** `workflows.duplicate`, `workflows.versions` (as `WorkflowVersion`s, newest first) and `workflows.restore_version`, and `workflows.settings` and `update_settings` for who hears when a workflow fails and when it turns itself off.
+- **Values.** `lodol.values` lists, reads, creates and changes what workflows keep between runs (`create`, `set`, `update`), and a table's rows: `rows` loops over them, and `add_rows`, `replace_row` and `remove_row` change them, leaving a row someone changed since it was read alone.
+- **Folders.** `lodol.folders` lists, reads, creates, renames, moves into and out of, deletes and restores folders.
+- **The catalog.** `lodol.apps`, `lodol.actions` and `lodol.triggers` search what workflows are built from and look one up in full.
+- **`lodol.me()`** says which workspace a key is for, whom it acts for and its scopes, and **`lodol.usage()`** this month's runs against the plan's limit.
+- `Workflow.url` now comes with every workflow, not only a saved one, and `Run.url` says where to see a run in Lodol.
+
+These need Lodol with the developer API's connections, Values, folders, Trash, catalog and usage endpoints.
 
 ### Fixed
 
@@ -13,6 +24,7 @@
 - **`approvals.answer` matches a button as Lodol does**, ignoring case and spacing, so `"Post  it"` is no longer refused before it's sent for a request whose button is `"Post it"`.
 - **`request()` sends dates and times as ISO 8601** in `params`, as the SDK does everywhere else, not with the space `str()` puts in a `datetime`.
 - **A `base_url` written `HTTP://…`** is reached directly, never through a proxy from the environment, as `http://` is.
+- **A delete that carries an idempotency key is retried** after passing trouble, as other writes with one are, now that Lodol takes keys on some deletes (a connection's, a folder's, a table row's). Deleting a workflow or a run still carries none, and is never sent twice.
 - **Two different `idempotency_key`s could name the same request.** A key with characters a header can't carry is sent percent-encoded, so `"é"` went as `%C3%A9`, the same as the key `"%C3%A9"` itself: the second call returned the first's run, or raised `UnprocessableEntityError`. A key that already reads like percent-encoding is now encoded too. Other keys are sent as before.
 - **An `idempotency_key` with a space at either end can be sent.** It failed with `APIConnectionError` ("Couldn't reach Lodol"), as a header can't begin or end with a space; those spaces are now encoded.
 - **`approvals.wait_for` looks for the request when it finds the run asking at its deadline.** With `timeout=0`, or when the check that found the run `awaiting_approval` came at the deadline, it raised `WaitTimeoutError` without looking for the request the run was waiting on.

@@ -36,6 +36,7 @@ from lodol.exceptions import (
     AuthenticationError,
     BadRequestError,
     ConfigurationError,
+    ConnectInBrowserError,
     ConflictError,
     InternalServerError,
     NotFoundError,
@@ -70,8 +71,10 @@ def monotonic() -> float:
 # ── Requests and responses ──────────────────────────────────────────────
 
 _SAFE_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
-# The writes the API takes an Idempotency-Key on.
-_KEYED_METHODS = frozenset({"POST", "PUT", "PATCH"})
+# The writes the API can take an Idempotency-Key on. Some deletes take one
+# (a connection's, a folder's, a table row's); the SDK sends a key only to
+# those, so a delete it sends without one is never sent twice.
+_KEYED_METHODS = frozenset({"POST", "PUT", "PATCH", "DELETE"})
 
 QueryParams = Mapping[str, str | Sequence[str]]
 
@@ -89,9 +92,7 @@ class APIRequest:
     @property
     def resendable(self) -> bool:
         """Whether sending this again can't make anything happen twice: a
-        read, or a POST, PUT or PATCH the server deduplicates by its
-        Idempotency-Key. (The API takes keys on those only; a key on a
-        DELETE protects nothing.)"""
+        read, or a write the server deduplicates by its Idempotency-Key."""
         if self.method in _SAFE_METHODS or self.read_only:
             return True
         return self.method in _KEYED_METHODS and self.idempotency_key is not None
@@ -509,6 +510,16 @@ def status_error(response: httpx2.Response) -> APIStatusError:
             message,
             status_code=status,
             retry_after=retry_after,
+            code=code,
+            body=body,
+            response=response,
+        )
+    if status == 400 and code == "connect_in_browser":
+        connect_url = body.get("connect_url") if isinstance(body, dict) else None
+        return ConnectInBrowserError(
+            message,
+            status_code=status,
+            connect_url=connect_url if isinstance(connect_url, str) else None,
             code=code,
             body=body,
             response=response,

@@ -119,6 +119,30 @@ class BadRequestError(APIStatusError):
     """400: the request was refused as it stands, such as inputs that don't fit."""
 
 
+class ConnectInBrowserError(BadRequestError):
+    """400 (code ``"connect_in_browser"``): the app connects by signing in,
+    which takes a browser, so it can't be connected with credentials.
+
+    ``connect_url`` is where a person connects it in Lodol, when Lodol
+    said. Nothing was saved.
+    """
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        status_code: int,
+        connect_url: str | None = None,
+        code: str | None = None,
+        body: Any = None,
+        response: httpx2.Response | None = None,
+    ) -> None:
+        super().__init__(
+            message, status_code=status_code, code=code, body=body, response=response
+        )
+        self.connect_url = connect_url
+
+
 class AuthenticationError(APIStatusError):
     """401: the API key is missing, malformed, revoked or expired."""
 
@@ -144,6 +168,9 @@ class ConflictError(APIStatusError):
     ``"approval_expired"`` (nobody answered in time: it closed, or the
     step's time limit decided it automatically) or ``"approval_withdrawn"``
     (the run was stopped, or its workflow deleted, before anyone answered).
+
+    Changing a table row someone changed since it was read says
+    ``"row_changed"``.
     """
 
 
