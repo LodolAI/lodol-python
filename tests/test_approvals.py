@@ -589,6 +589,69 @@ def test_wait_for_gives_up_at_its_timeout(
     assert sum(clock.sleeps) == pytest.approx(3.0)
 
 
+def test_wait_for_with_a_zero_timeout_looks_for_the_request(
+    client: Lodol, api: FakeAPI, clock: FakeClock
+) -> None:
+    # A run found waiting for an answer is worth the one look that finds
+    # its request, however close the deadline.
+    api.queue(
+        respond(200, run_json(status="awaiting_approval")),
+        asking(approval_json()),
+    )
+
+    approval = client.approvals.wait_for("683b", timeout=0)
+
+    assert approval is not None and approval.id == "a1"
+    assert sum(clock.sleeps) == 0
+
+
+def test_wait_for_at_its_deadline_still_looks_for_the_request(
+    client: Lodol, api: FakeAPI, clock: FakeClock
+) -> None:
+    api.queue(
+        respond(200, run_json(status="running")),
+        respond(200, run_json(status="awaiting_approval")),
+        asking(approval_json()),
+    )
+
+    approval = client.approvals.wait_for("683b", timeout=1)
+
+    assert approval is not None
+    assert sum(clock.sleeps) == pytest.approx(1.0)
+
+
+def test_wait_for_a_zero_timeout_with_nothing_to_answer_yet_gives_up(
+    client: Lodol, api: FakeAPI
+) -> None:
+    api.queue(respond(200, run_json(status="awaiting_approval")), asking())
+
+    with pytest.raises(WaitTimeoutError, match="waiting for someone to answer"):
+        client.approvals.wait_for("683b", timeout=0)
+
+    assert len(api.requests) == 2
+
+
+def test_wait_for_a_run_id_in_capitals(client: Lodol, api: FakeAPI) -> None:
+    # Lodol reads a run's id whatever its case, and answers with it in
+    # lower case.
+    api.queue(
+        respond(200, run_json(execution_id="683b", status="awaiting_approval")),
+        asking(approval_json(execution_id="683b")),
+    )
+
+    approval = client.approvals.wait_for("683B")
+
+    assert approval is not None and approval.id == "a1"
+
+
+def test_list_one_runs_requests_by_an_id_in_capitals(
+    client: Lodol, api: FakeAPI
+) -> None:
+    api.queue(asking(approval_json(execution_id="683b")))
+
+    assert [item.id for item in client.approvals.list(run="683B")] == ["a1"]
+
+
 def test_wait_for_rides_out_trouble_when_looking(
     client: Lodol, api: FakeAPI, clock: FakeClock
 ) -> None:

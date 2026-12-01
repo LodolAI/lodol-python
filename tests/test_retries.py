@@ -10,6 +10,7 @@ import datetime as dt
 import logging
 import ssl
 from email.utils import format_datetime
+from urllib.parse import unquote
 
 import httpx2
 import pytest
@@ -604,6 +605,44 @@ def test_any_text_works_as_an_idempotency_key(client: Lodol, api: FakeAPI) -> No
 
     first, second = (request.headers["Idempotency-Key"] for request in api.requests)
     assert first == second == "monthly-report:Caf%C3%A9 No%C3%ABl:2026-05"
+
+
+@pytest.mark.parametrize(
+    "key", ["report:100%", "50% off", "monthly-report:acme:2026-05", "a  b"]
+)
+def test_a_plain_idempotency_key_is_sent_as_it_is(key: str) -> None:
+    assert _transport.idempotency_key_header(key) == key
+
+
+@pytest.mark.parametrize(
+    "first, second",
+    [
+        ("é", "%C3%A9"),
+        ("report é", "report %C3%A9"),
+        (" report", "%20report"),
+        ("report ", "report%20"),
+    ],
+)
+def test_different_idempotency_keys_never_name_the_same_request(
+    first: str, second: str
+) -> None:
+    assert _transport.idempotency_key_header(
+        first
+    ) != _transport.idempotency_key_header(second)
+
+
+@pytest.mark.parametrize("key", [" report", "report ", "  report  "])
+def test_an_idempotency_key_with_spaces_at_its_ends_can_be_sent(
+    client: Lodol, api: FakeAPI, key: str
+) -> None:
+    # A header can't begin or end with a space, so those are encoded.
+    api.queue(respond(202, run_json()))
+
+    client.workflows.run("665f", idempotency_key=key)
+
+    header = api.last.headers["Idempotency-Key"]
+    assert header == header.strip()
+    assert unquote(header) == key
 
 
 def test_notes_the_workspaces_request_allowance(client: Lodol, api: FakeAPI) -> None:
