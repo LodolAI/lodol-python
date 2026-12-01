@@ -1,6 +1,6 @@
 # Lodol for Python
 
-Run your Lodol workflows from Python: start runs, wait for them, follow their history, and answer the approvals they ask for.
+Run your Lodol workflows from Python: start runs, wait for them, follow their history, and answer the approvals they ask for. Turn workflows on and off, connect apps, keep Values and tables, and organise folders.
 
 ```bash
 pip install lodol
@@ -197,11 +197,61 @@ workflows = lodol.workflows.list()
 drafts = [workflow for workflow in workflows if workflow.is_draft]
 
 deleted = lodol.workflows.delete("665f...")
+restored = lodol.workflows.restore(deleted)  # back from the Trash
 ```
 
-Deleting removes the workflow and every version of it, as deleting it in Lodol does: runs in progress stop, and its trigger or schedule stops listening. It can't be undone. Its past runs stay readable. It needs a key with the **Delete workflows** scope, which isn't ticked by default, made by a member who's allowed to delete workflows.
+`workflow.url` is where to open a workflow in Lodol.
+
+Deleting moves the workflow, with every version of it, to the Trash, as deleting it in Lodol does: runs in progress stop, and its trigger or schedule stops listening. Its past runs stay readable. `workflows.restore` brings it back, with the same `id`, until `deleted.restorable_until`, 30 days on; after that it's gone for good. Restoring one that isn't in the Trash raises `NotFoundError`. Both need a key with the **Delete workflows** scope, which isn't ticked by default, made by a member who's allowed to delete workflows.
 
 A delete is never sent twice. If it times out, check with `lodol.workflows.get(...)` before trying again, since it may have happened.
+
+```python
+copy = lodol.workflows.duplicate("665f...", name="Monthly report for Globex")
+lodol.workflows.run(copy, inputs={"client": "Globex"})
+```
+
+`duplicate` makes a new workflow, in the same folder, with its own `id`: named `name`, or the original's with "(copy)". A copy of a workflow that starts itself is off until it's turned on. `workflows.get(copy)` has the rest of it.
+
+### Turn workflows on and off
+
+```python
+listener = lodol.workflows.get("9b2e...")
+print(listener.starts_from_trigger, listener.on)  # True, False
+
+lodol.workflows.turn_on(listener)
+for time in lodol.workflows.next_runs(listener, count=3).times:
+    print(time)
+
+switch = lodol.workflows.turn_off(listener)
+print(switch.was_on)  # True
+```
+
+`workflow.on` says whether a workflow that starts from its own trigger or schedule is on: listening, so each event it catches, or each time its schedule comes round, starts a run of its own. It's `None` for one that runs only when started. `turn_on` turns one on without running it (running it turns it on too), and is refused with `BadRequestError` saying what's missing when an app it uses isn't connected or a setting is blank. `turn_off` stops it listening; a run it already started finishes. Either raises `BadRequestError` with `code` `"workflow_not_runnable"` for a workflow that runs only when started. `next_runs` says when a scheduled workflow runs next, soonest first. Turning on and off needs the **Run workflows** scope (`workflows:execute`).
+
+### Versions
+
+```python
+for version in lodol.workflows.versions("665f...", limit=5):
+    print(version.number, version.saved_at, version.saved_by, version.current)
+```
+
+Every save makes a version, newest first; `named_only=True` keeps those a person gave a name. `workflows.restore_version(workflow, version)` makes an earlier one current, saved as a new version, so the one it replaces stays in the history. A workflow that was on stays on, running the restored version.
+
+### When a workflow fails
+
+```python
+settings = lodol.workflows.settings("665f...")
+print(settings.also_tell, settings.turn_off_after_failures)
+
+lodol.workflows.update_settings(
+    "665f...",
+    also_tell=["kim@acme.test"],
+    turn_off_after_failures=5,
+)
+```
+
+`also_tell` lists the other members told when a run fails, by email, and replaces the whole list when given (`[]` for nobody else); an address that isn't a member's raises `BadRequestError`. `tell_person_it_runs_as` says whether the person a failing run ran as hears. `turn_off_after_failures` turns a workflow that starts itself off after its trigger or schedule starts that many failed runs in a row; `0` is never.
 
 ## Create and change workflows
 
@@ -240,6 +290,108 @@ A workflow's steps are its `program`, the same structure `workflows.get(...).pro
 
 These need a key with the **Create and edit workflows** scope (`workflows:write`), which is ticked by default, made by a member allowed to create or edit workflows. A save is never made twice: a retried request gets back the workflow the first one saved.
 
+## Connect apps
+
+```python
+stripe = lodol.apps.get("stripe")
+print(stripe.connects)  # "with_credentials"
+for credential in stripe.credentials or []:
+    print(credential.id, credential.label, credential.required)  # secretKey API key True
+
+connection = lodol.connections.create(
+    "stripe", {"secretKey": "sk_live_..."}, name="Live key", sharing="workspace"
+)
+print(connection.status)  # "connected"
+```
+
+`apps.get` says how an app connects. One that takes credentials (`"with_credentials"`) lists them by `id`, and `connections.create` takes them the same way. Lodol asks the app whether it accepts them before saving anything: if it doesn't, you get `BadRequestError` with `code` `"credentials_rejected"`, and nothing is saved. An app you connect by signing in (`"by_signing_in"`) needs a browser, so `connections.create` raises `ConnectInBrowserError`, a kind of `BadRequestError` with `code` `"connect_in_browser"`, whose `connect_url` is where a person connects it in Lodol (as is `app.connect_url`).
+
+`sharing` is `"personal"`, so only your own runs use it, or `"workspace"`, so everyone's do (sharing with particular roles is set in Lodol). A personal connection takes the **Run workflows** permission to add or remove, and one shared with the workspace **Manage apps**. `create` always adds a new connection, never replaces one.
+
+```python
+slack = lodol.connections.list(app="slack")
+for connection in slack:
+    print(connection.name, connection.status, connection.sharing, connection.in_use)
+
+tested = lodol.connections.test(slack[0])
+print(tested.last_test.outcome if tested.last_test else None)  # "working"
+lodol.connections.delete(tested)
+```
+
+`list` gives the connections the key's member may use, newest first; `connection.in_use` marks the one their runs use for its app. `status` is `"connected"`, `"needs_sign_in"` or `"failing"`. `test` asks the app whether it still accepts a connection, and only reads; `last_test.outcome` is `"working"`, `"failed"` or `"unknown"` (the app has no safe way to test). Deleting a connection can't be undone: a workflow listening through it is turned off, and steps that used it stop working rather than act as another account. Connections are never returned with their credentials.
+
+These need a key with the **See connected apps** (`connections:read`) or **Connect and remove apps** (`connections:write`) scope, which aren't ticked by default.
+
+## Find apps, actions and triggers
+
+```python
+for app in lodol.apps.search("accounting"):
+    print(app.id, app.name, app.connected)
+
+for action in lodol.apps.actions("stripe"):
+    print(action.id, action.description)
+
+action = lodol.actions.get("stripe_create_coupon")
+print(action.path, action.parameters)  # what a program calls, and with what
+
+trigger = lodol.triggers.search("new Stripe payment")[0]
+print(trigger.id, trigger.outputs)
+```
+
+The catalog is what workflows are built from. `search` takes plain words (an app's name, what it does, a category) and returns the best matches first, up to `limit` (10, at most 25). `actions.get` and `triggers.get` give one in full: an action's `path` and parameters (each parameter's type and options are in `action.raw["parameters"]`), a trigger's parameters and what each event it catches holds (`outputs`). An id with nothing behind it raises `NotFoundError`, whose message suggests the closest. Any key may look.
+
+## Values
+
+Values are what workflows keep between runs, which they read as `@values.NAME`: a single value, or a table of rows.
+
+```python
+count = lodol.values.create("invoices_sent", 0, workflows_can_change=True)
+lodol.values.set(count, 41)
+
+prices = lodol.values.create("prices", columns=["item", "price"])
+lodol.values.add_rows(prices, [{"item": "tea", "price": 4}, {"item": "cake", "price": 6}])
+
+for row in lodol.values.rows(prices):
+    if row.row["item"] == "cake":
+        lodol.values.replace_row(prices, row, {"item": "cake", "price": 7})
+```
+
+`create` takes a value (text, a number, true or false, a list or a dict), or `columns` alone to start an empty table. A name is letters, numbers and underscores, not starting with a number, and can't be changed. By default every workflow can read a Value; `workflows=[...]` limits it to those, and `workflows_can_change=True` lets running workflows change it, such as a counter they add to. `values.update` changes either later, and `values.set` replaces what it holds.
+
+`values.list()` lists them by name, with a `preview` of what each holds, and a table's `columns` and `row_count`; `values.get` has the value itself, or a table's first 100 rows, and `values.rows` loops over all of them. A secret is listed by name only, with no `id`: it's set in Lodol.
+
+`replace_row` and `remove_row` take a row as `get` or `rows` gave it: if someone (or a workflow) has changed it since, it's left alone and you get `ConflictError` with `code` `"row_changed"`, so read the table again. Removing a row moves the ones after it up. These need a key with the **values:read** or **values:write** scope.
+
+## Folders and the Trash
+
+```python
+clients = lodol.folders.create("Clients")
+acme = lodol.folders.create("Acme", parent=clients)
+lodol.folders.move(acme, workflows=["665f..."])
+
+for item in lodol.folders.get(acme).contents or []:
+    print(item.kind, item.name)  # "workflow", "Monthly report"
+
+deleted = lodol.folders.delete(acme)
+for item in lodol.trash.list():
+    print(item.kind, item.name, item.restorable_until, item.goes_back_to)
+lodol.folders.restore(deleted)
+```
+
+`folders.list()` lists the folders by name, each with how many workflows it holds (`workflow_count`); `folders.get` says what's in one. `move(to, workflows=..., folders=...)` moves workflows and folders into a folder, or out of their folders to the top level with `to=None`. Deleting a folder moves it, with everything in it, to the Trash; `folders.restore` brings it all back where it was within 30 days. `trash.list()` lists what's there, most recently deleted first, up to 200 items, and `workflows.restore` and `folders.restore` take an item from it. Reading folders needs the **List workflows** scope, changing them **Create and edit workflows**, and deleting, restoring and the Trash **Delete workflows**.
+
+## Your key and your plan
+
+```python
+me = lodol.me()
+print(me.workspace_name, me.member_email, me.scopes)
+
+usage = lodol.usage()
+print(usage.used, usage.limit, usage.resets_at)  # 40 1000 2026-11-01 00:00:00-07:00
+```
+
+`me()` says which workspace a key is for, the member it acts for, and its scopes, which is the first thing to check when a call is refused. Any key may ask. `usage()` gives this month's runs: `limit` is how many the plan includes, `None` when it doesn't limit them (Lodol then doesn't count them, so `used` is `None` too).
+
 ## Errors
 
 When Lodol or the network says no, the SDK raises a `LodolError`. Errors from the API carry Lodol's own explanation as their message, and `code`, a stable name for what went wrong (such as `"run_already_finished"`): decide what to do from `code`, since the wording may change. `request_id` names the request; it's also in the error's text, so quote that when you contact Lodol's support. A call that can't be made as written (inputs that aren't a dict, a timeout that isn't a number) raises `TypeError` or `ValueError` before anything is sent.
@@ -248,19 +400,20 @@ When Lodol or the network says no, the SDK raises a `LodolError`. Errors from th
 | --- | --- | --- |
 | `RunFailedError` | A run you waited for failed or was stopped | Look at `error.run` |
 | `WaitTimeoutError` | A run wasn't finished within `timeout` | Wait again, or stop it. The run carries on |
-| `BadRequestError` | The request was refused, such as inputs that don't fit | Read the message: it names the problem |
+| `BadRequestError` | The request was refused, such as inputs that don't fit, or credentials an app rejected (`code` `"credentials_rejected"`) | Read the message: it names the problem |
+| `ConnectInBrowserError` | A `BadRequestError` for an app that connects by signing in | Send a person to `error.connect_url` |
 | `AuthenticationError` | The key is missing, wrong, revoked or expired | Check `LODOL_API_KEY` |
 | `PermissionDeniedError` | The key's scopes, or its creator's role, don't allow this | Give the key the scope, or use another key |
-| `NotFoundError` | No such workflow, run or approval in this workspace | Check the id |
-| `ConflictError` | An approval was already answered, expired or was withdrawn (`code` says which); or Lodol was still working on an earlier attempt of a request after five minutes | For an approval, nothing. Otherwise check before trying again: the message has the key to retry with |
+| `NotFoundError` | No such workflow, run, approval, connection, Value or folder in this workspace (or one the key's member can't see), or nothing in the Trash to restore | Check the id |
+| `ConflictError` | An approval was already answered, expired or was withdrawn (`code` says which); a table row changed since you read it (`"row_changed"`); or Lodol was still working on an earlier attempt of a request after five minutes | For an approval, nothing. Otherwise check before trying again: the message has the key to retry with |
 | `RunLimitError` | This month's runs are used up | Runs come back at `error.resets_at` |
 | `RateLimitError` | Too many requests, for longer than the SDK waits on its own | Wait `error.retry_after` seconds |
 | `APIConnectionError`, `APITimeoutError` | Lodol couldn't be reached, didn't answer, or had a certificate that couldn't be verified | Try again later; for a certificate, see the message |
 
 ## What happens automatically
 
-- **Retries.** A request that fails for a passing reason (a dropped connection, a server error, a rate limit that clears within a minute) is sent again, up to `max_retries` times, with growing pauses. Only requests that can't take effect twice are retried: reads, and checking a workflow; runs, run retries, stops, approval answers and workflow saves, which carry an idempotency key; and anything a rate limit refused, since Lodol refuses before doing anything. A delete that fails otherwise, and limits that last longer, are reported at once.
-- **Idempotency keys.** Every run, run retry, stop, approval answer and workflow save gets one, so a retry can never start a second run, answer twice or save twice. If a retry finds Lodol still working on the first attempt, it waits for that, up to five minutes, rather than starting again.
+- **Retries.** A request that fails for a passing reason (a dropped connection, a server error, a rate limit that clears within a minute) is sent again, up to `max_retries` times, with growing pauses. Only requests that can't take effect twice are retried: reads, checking a workflow and testing a connection; every write that carries an idempotency key; and anything a rate limit refused, since Lodol refuses before doing anything. A request without a key (deleting a workflow or a run) that fails otherwise, and limits that last longer, are reported at once.
+- **Idempotency keys.** Every write Lodol takes one on gets one: runs, run retries, stops, approval answers, workflow saves, copies, restores and settings, turning a workflow on or off, connecting and removing apps, Values and their rows, and folders. So a retry can never start a second run, answer twice, save twice or add a row twice. If a retry finds Lodol still working on the first attempt, it waits for that, up to five minutes, rather than starting again.
 - **Timeouts.** Each request may take 30 seconds (`timeout`). Waiting for a run has its own `timeout`.
 - **Security.** Your key is only sent over HTTPS, except to Lodol Local on your own machine, which is reached directly, never through a proxy. It never appears in logs or reprs.
 

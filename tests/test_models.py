@@ -8,6 +8,7 @@ import pickle
 import subprocess
 import sys
 import warnings
+from typing import Any
 
 import httpx2
 import pytest
@@ -376,3 +377,75 @@ def test_a_workflow_says_what_it_hands_back() -> None:
         WorkflowOutput(name="summary", type="text"),
     ]
     assert Workflow.from_api({"id": "665f", "name": "x"}).outputs == []
+
+
+NEW_MODELS = [
+    lodol.Me,
+    lodol.Usage,
+    lodol.Connection,
+    lodol.DeletedConnection,
+    lodol.App,
+    lodol.Action,
+    lodol.Trigger,
+    lodol.WorkflowSwitch,
+    lodol.WorkflowCopy,
+    lodol.RestoredWorkflow,
+    lodol.WorkflowVersion,
+    lodol.NextRuns,
+    lodol.WorkflowSettings,
+    lodol.Value,
+    lodol.Folder,
+    lodol.DeletedFolder,
+    lodol.TrashItem,
+]
+
+
+@pytest.mark.parametrize("model", NEW_MODELS)
+def test_the_new_models_tolerate_a_sparse_answer(model: Any) -> None:
+    """Built from nothing, or from fields of the wrong kind, they come out
+    empty rather than raising; and they hash and pickle."""
+    junk = {
+        "rows": "nope",
+        "credentials": "nope",
+        "schedules": [{"runs": [{"at": "never"}]}],
+        "also_tell": "nope",
+        "folder": "nope",
+        "runs": "nope",
+        "key": [],
+        "on": "yes",
+    }
+    for data in ({}, junk):
+        made = model.from_api(data)
+        assert pickle.loads(pickle.dumps(made)) == made
+        assert hash(made) == hash(made)
+
+
+def test_a_value_holds_anything_and_still_hashes() -> None:
+    value = lodol.Value.from_api(
+        {"value_id": "6a20", "name": "config", "kind": "object", "value": {"a": [1]}}
+    )
+    table = lodol.Value.from_api(
+        {"value_id": "6a1f", "name": "t", "rows": [{"index": 0, "row": {"a": 1}}]}
+    )
+
+    assert hash(value) == hash(lodol.Value(id="6a20", name="config", kind="object"))
+    assert not value.is_table
+    assert table.rows == [lodol.TableRow(index=0, row={"a": 1})]
+    assert {table, table} == {table}
+
+
+def test_a_workflow_and_a_run_say_where_they_are() -> None:
+    workflow = Workflow.from_api({"id": "665f", "url": "https://x/665f", "on": False})
+    run = Run.from_api({"execution_id": "r", "status": "success", "url": "https://x/r"})
+
+    assert workflow.url == "https://x/665f" and workflow.on is False
+    assert Workflow.from_api({"id": "665f", "on": None}).on is None
+    assert run.url == "https://x/r"
+
+
+def test_settings_read_people_or_addresses() -> None:
+    settings = lodol.WorkflowSettings.from_api(
+        {"also_tell": [{"name": "Kim", "email": "kim@acme.test"}, "lee@acme.test"]}
+    )
+
+    assert settings.also_tell == ["kim@acme.test", "lee@acme.test"]

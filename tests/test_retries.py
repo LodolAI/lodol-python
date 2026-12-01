@@ -512,17 +512,17 @@ def test_a_rate_limited_request_of_any_kind_is_retried(
     assert clock.sleeps == [3.0, 3.0]
 
 
-def test_a_key_doesnt_make_a_delete_resendable(client: Lodol, api: FakeAPI) -> None:
-    """Lodol takes keys on POST, PUT and PATCH only."""
+def test_a_delete_without_a_key_isnt_sent_again(client: Lodol, api: FakeAPI) -> None:
+    """A workflow's or a run's delete takes no key, so it's never resent."""
     api.queue(respond(500, {"error": "temporary"}))
 
     with pytest.raises(InternalServerError):
-        client.request("DELETE", "/workflows/665f", idempotency_key="k1")
+        client.workflows.delete("665f")
 
     assert len(api.requests) == 1
 
 
-@pytest.mark.parametrize("method", ["POST", "PUT", "PATCH"])
+@pytest.mark.parametrize("method", ["POST", "PUT", "PATCH", "DELETE"])
 def test_a_key_makes_a_write_resendable(
     client: Lodol, api: FakeAPI, clock: FakeClock, method: str
 ) -> None:

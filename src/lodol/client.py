@@ -7,14 +7,35 @@ from typing import Any, Mapping
 
 import httpx2
 
-from lodol._transport import APIRequest, AsyncAPIClient, SyncAPIClient
+from lodol._transport import (
+    APIRequest,
+    APIResponse,
+    AsyncAPIClient,
+    SyncAPIClient,
+    expect_object,
+)
 from lodol.constants import DEFAULT_MAX_RETRIES, DEFAULT_TIMEOUT
+from lodol.models import Me, Usage
 from lodol.resources import (
+    Actions,
     Approvals,
+    Apps,
+    AsyncActions,
     AsyncApprovals,
+    AsyncApps,
+    AsyncConnections,
+    AsyncFolders,
     AsyncRuns,
+    AsyncTrash,
+    AsyncTriggers,
+    AsyncValues,
     AsyncWorkflows,
+    Connections,
+    Folders,
     Runs,
+    Trash,
+    Triggers,
+    Values,
     Workflows,
 )
 
@@ -39,6 +60,13 @@ class Lodol(SyncAPIClient):
     workflows: Workflows
     runs: Runs
     approvals: Approvals
+    connections: Connections
+    values: Values
+    folders: Folders
+    trash: Trash
+    apps: Apps
+    actions: Actions
+    triggers: Triggers
 
     def __init__(
         self,
@@ -59,6 +87,24 @@ class Lodol(SyncAPIClient):
         self.workflows = Workflows(self)
         self.runs = Runs(self)
         self.approvals = Approvals(self)
+        self.connections = Connections(self)
+        self.values = Values(self)
+        self.folders = Folders(self)
+        self.trash = Trash(self)
+        self.apps = Apps(self)
+        self.actions = Actions(self)
+        self.triggers = Triggers(self)
+
+    def me(self) -> Me:
+        """Who the API key acts for, in which workspace, and what it may do
+        (``me.scopes``). Any valid key may ask."""
+        return _parse_me(self._send(APIRequest("GET", "/me")))
+
+    def usage(self) -> Usage:
+        """This month's runs: how many the plan includes (``limit``; ``None``
+        when it doesn't limit them), how many are used and left, and when
+        they come back. Needs a key with the ``executions:read`` scope."""
+        return _parse_usage(self._send(APIRequest("GET", "/usage")))
 
     def request(
         self,
@@ -90,6 +136,13 @@ class AsyncLodol(AsyncAPIClient):
     workflows: AsyncWorkflows
     runs: AsyncRuns
     approvals: AsyncApprovals
+    connections: AsyncConnections
+    values: AsyncValues
+    folders: AsyncFolders
+    trash: AsyncTrash
+    apps: AsyncApps
+    actions: AsyncActions
+    triggers: AsyncTriggers
 
     def __init__(
         self,
@@ -110,6 +163,24 @@ class AsyncLodol(AsyncAPIClient):
         self.workflows = AsyncWorkflows(self)
         self.runs = AsyncRuns(self)
         self.approvals = AsyncApprovals(self)
+        self.connections = AsyncConnections(self)
+        self.values = AsyncValues(self)
+        self.folders = AsyncFolders(self)
+        self.trash = AsyncTrash(self)
+        self.apps = AsyncApps(self)
+        self.actions = AsyncActions(self)
+        self.triggers = AsyncTriggers(self)
+
+    async def me(self) -> Me:
+        """Who the API key acts for, in which workspace, and what it may do
+        (``me.scopes``). Any valid key may ask."""
+        return _parse_me(await self._send(APIRequest("GET", "/me")))
+
+    async def usage(self) -> Usage:
+        """This month's runs: how many the plan includes (``limit``; ``None``
+        when it doesn't limit them), how many are used and left, and when
+        they come back. Needs a key with the ``executions:read`` scope."""
+        return _parse_usage(await self._send(APIRequest("GET", "/usage")))
 
     async def request(
         self,
@@ -130,6 +201,14 @@ class AsyncLodol(AsyncAPIClient):
             _raw_request(method, path, params, json, idempotency_key)
         )
         return response.body
+
+
+def _parse_me(response: APIResponse) -> Me:
+    return Me.from_api(expect_object(response, "GET /me"))
+
+
+def _parse_usage(response: APIResponse) -> Usage:
+    return Usage.from_api(expect_object(response, "GET /usage"))
 
 
 def _raw_request(

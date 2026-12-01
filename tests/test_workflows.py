@@ -15,12 +15,18 @@ from lodol import (
     BadRequestError,
     DeletedWorkflow,
     Lodol,
+    NextRuns,
     NotFoundError,
     PermissionDeniedError,
+    RestoredWorkflow,
     Run,
     Workflow,
     WorkflowCheck,
+    WorkflowCopy,
     WorkflowInput,
+    WorkflowSettings,
+    WorkflowSwitch,
+    WorkflowVersion,
 )
 from tests.conftest import FakeAPI, FakeClock, respond, run_json, workflow_json
 
@@ -311,6 +317,7 @@ def test_delete(client: Lodol, api: FakeAPI) -> None:
     deleted = client.workflows.delete("665f")
 
     assert deleted == DeletedWorkflow(id="665f", name="Old report")
+    assert deleted.restorable_until is None
     assert api.sent() == ("DELETE", "/workflows/665f", {})
     # The API takes no key here: a second delete would just say it's gone.
     assert "Idempotency-Key" not in api.last.headers
@@ -677,3 +684,283 @@ def test_a_key_that_may_not_change_it(
         client.workflows.update("665f", name="x")
 
     assert exc.value.code == code and str(exc.value) == message
+
+
+# ── On and off, copies, the Trash, versions and settings ───────────────
+
+
+def test_a_workflow_says_where_it_is_and_whether_its_on(
+    client: Lodol, api: FakeAPI
+) -> None:
+    url = "https://app.lodol.com/create?programId=9b2e"
+    api.queue(
+        respond(
+            200,
+            {
+                "workflows": [
+                    workflow_json(
+                        id="9b2e", starts_from_trigger=True, on=True, url=url
+                    ),
+                    workflow_json(on=None),
+                ]
+            },
+        )
+    )
+
+    listener, report = client.workflows.list()
+
+    assert listener.on is True and listener.url == url
+    assert report.on is None
+
+
+def test_turn_on_and_off(client: Lodol, api: FakeAPI, clock: FakeClock) -> None:
+    api.queue(
+        respond(
+            200,
+            {
+                "workflow_id": "9b2e",
+                "name": "New invoices",
+                "url": "https://app.lodol.com/create?programId=9b2e",
+                "on": True,
+                "starts": {"type": "app_trigger"},
+            },
+        ),
+        respond(503),
+        respond(
+            200,
+            {
+                "id": "9b2e",
+                "name": "New invoices",
+                "url": "https://app.lodol.com/create?programId=9b2e",
+                "on": False,
+                "was_on": True,
+            },
+        ),
+    )
+
+    on = client.workflows.turn_on("9b2e")
+    off = client.workflows.turn_off(on)
+
+    assert api.sent(0)[:2] == ("POST", "/workflows/9b2e/turn-on")
+    assert (
+        api.requests[0].headers["Idempotency-Key"].startswith("lodol-workflow-turn-on-")
+    )
+    assert on == WorkflowSwitch(id="9b2e", name="New invoices", on=True, url=on.url)
+    assert api.sent(1)[:2] == ("POST", "/workflows/9b2e/turn-off")
+    # Sent again after the 503, under the same key.
+    assert (
+        api.requests[1].headers["Idempotency-Key"]
+        == api.requests[2].headers["Idempotency-Key"]
+    )
+    assert (
+        api.requests[1]
+        .headers["Idempotency-Key"]
+        .startswith("lodol-workflow-turn-off-")
+    )
+    assert off.on is False and off.was_on is True and off.url == on.url
+
+
+def test_turning_off_one_that_runs_when_started(client: Lodol, api: FakeAPI) -> None:
+    api.queue(
+        respond(
+            400,
+            {
+                "error": "'Monthly report' runs when someone starts it, so it has no "
+                "on or off.",
+                "error_code": "workflow_not_runnable",
+            },
+        )
+    )
+
+    with pytest.raises(BadRequestError) as refused:
+        client.workflows.turn_off("665f")
+
+    assert refused.value.code == "workflow_not_runnable"
+
+
+def test_duplicate_and_restore(client: Lodol, api: FakeAPI) -> None:
+    api.queue(
+        respond(
+            201,
+            {
+                "workflow_id": "66a0",
+                "name": "Monthly report v2",
+                "url": "https://app.lodol.com/create?programId=66a0",
+                "folder_id": "6b10",
+                "copied_from": {"workflow_id": "665f", "name": "Monthly report"},
+                "apps_to_connect": [],
+            },
+        ),
+        respond(200, {"id": "66a0", "name": "Monthly report v2", "deleted": True}),
+        respond(
+            200,
+            {
+                "workflow_id": "66a0",
+                "name": "Monthly report v2",
+                "restored": True,
+                "versions_restored": 1,
+                "trigger_on": False,
+            },
+        ),
+    )
+
+    copy = client.workflows.duplicate("665f", name="Monthly report v2")
+    deleted = client.workflows.delete(copy)
+    restored = client.workflows.restore(deleted)
+
+    assert api.body(0) == {"name": "Monthly report v2"}
+    assert copy == WorkflowCopy(
+        id="66a0",
+        name="Monthly report v2",
+        url="https://app.lodol.com/create?programId=66a0",
+        folder_id="6b10",
+        copied_from="665f",
+    )
+    assert api.sent(1)[:2] == ("DELETE", "/workflows/66a0")
+    assert api.sent(2)[:2] == ("POST", "/workflows/66a0/restore")
+    assert restored == RestoredWorkflow(
+        id="66a0", name="Monthly report v2", versions_restored=1
+    )
+
+
+def test_versions_and_restoring_one(client: Lodol, api: FakeAPI) -> None:
+    def version(n: int, current: bool) -> dict[str, object]:
+        return {
+            "version_id": f"v{n}",
+            "version": n,
+            "current": current,
+            "saved_at": "2026-10-27T12:00:00+00:00",
+            "saved_by": "Ada",
+        }
+
+    api.queue(
+        respond(
+            200, {"versions": [version(3, True), version(2, False)], "next_offset": 2}
+        ),
+        respond(200, {"versions": [version(1, False)], "total": 3}),
+        respond(
+            200,
+            {"workflow_id": "665f", "version_id": "v4", "version": 4, "on": False},
+        ),
+    )
+
+    versions = list(client.workflows.versions("665f", named_only=True))
+    restored = client.workflows.restore_version("665f", versions[-1])
+
+    assert api.sent(0) == (
+        "GET",
+        "/workflows/665f/versions",
+        {"limit": "100", "offset": "0", "named_only": "true"},
+    )
+    assert api.sent(1)[2]["offset"] == "2"
+    assert [(v.id, v.number, v.current) for v in versions] == [
+        ("v3", 3, True),
+        ("v2", 2, False),
+        ("v1", 1, False),
+    ]
+    assert api.sent(2)[:2] == ("POST", "/workflows/665f/versions/v1/restore")
+    assert restored == WorkflowVersion(id="v4", number=4, current=True)
+
+
+def test_next_runs(client: Lodol, api: FakeAPI) -> None:
+    api.queue(
+        respond(
+            200,
+            {
+                "workflow_id": "9b2e",
+                "on": True,
+                "schedules": [
+                    {"runs": [{"at": "2026-10-28T11:00:00+00:00"}]},
+                    {"runs": [{"at": "2026-10-28T10:30:00+00:00"}]},
+                ],
+            },
+        )
+    )
+
+    next_runs = client.workflows.next_runs("9b2e", count=1)
+
+    assert api.sent() == ("GET", "/workflows/9b2e/next-runs", {"count": "1"})
+    assert next_runs == NextRuns(
+        times=[
+            dt.datetime(2026, 10, 28, 10, 30, tzinfo=dt.timezone.utc),
+            dt.datetime(2026, 10, 28, 11, tzinfo=dt.timezone.utc),
+        ],
+        on=True,
+    )
+
+
+def test_settings(client: Lodol, api: FakeAPI) -> None:
+    answer = {
+        "workflow_id": "665f",
+        "tell_person_it_runs_as": False,
+        "also_tell": [{"name": "Kim", "email": "kim@acme.test"}],
+        "turn_off_after_failures": 5,
+        "can_change": True,
+    }
+    api.queue(respond(200, answer), respond(200, answer))
+
+    settings = client.workflows.settings("665f")
+    changed = client.workflows.update_settings(
+        "665f",
+        tell_person_it_runs_as=False,
+        also_tell=["kim@acme.test"],
+        turn_off_after_failures=5,
+    )
+
+    assert (
+        settings
+        == changed
+        == WorkflowSettings(
+            tell_person_it_runs_as=False,
+            also_tell=["kim@acme.test"],
+            turn_off_after_failures=5,
+            can_change=True,
+        )
+    )
+    assert api.sent(1)[:2] == ("PATCH", "/workflows/665f/settings")
+    assert api.body(1) == {
+        "tell_person_it_runs_as": False,
+        "also_tell": ["kim@acme.test"],
+        "turn_off_after_failures": 5,
+    }
+    assert (
+        api.requests[1]
+        .headers["Idempotency-Key"]
+        .startswith("lodol-workflow-settings-")
+    )
+
+
+@pytest.mark.parametrize(
+    ("call", "error", "complaint"),
+    [
+        (
+            lambda c: c.workflows.update_settings("665f"),
+            ValueError,
+            "Nothing to change",
+        ),
+        (
+            lambda c: c.workflows.update_settings("665f", also_tell="kim@acme.test"),
+            TypeError,
+            "list of email addresses",
+        ),
+        (
+            lambda c: c.workflows.update_settings("665f", turn_off_after_failures=-1),
+            ValueError,
+            "whole number",
+        ),
+        (lambda c: c.workflows.next_runs("665f", count=0), ValueError, "count"),
+        (lambda c: c.workflows.duplicate("665f", name=""), ValueError, "name is empty"),
+        (lambda c: c.workflows.restore_version("665f", ""), ValueError, "version id"),
+    ],
+)
+def test_more_calls_are_checked_before_anything_is_sent(
+    client: Lodol,
+    api: FakeAPI,
+    call: Callable[[Lodol], object],
+    error: type[Exception],
+    complaint: str,
+) -> None:
+    with pytest.raises(error, match=complaint):
+        call(client)
+
+    assert api.requests == []

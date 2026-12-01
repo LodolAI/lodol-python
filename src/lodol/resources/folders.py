@@ -1,0 +1,269 @@
+"""Folders: how the workspace's workflows are organised.
+
+A key reaches the folders the member who made it may see. Reading needs
+the ``workflows:read`` scope, making, renaming and moving ``workflows:write``,
+and deleting and restoring ``workflows:delete``.
+"""
+
+from __future__ import annotations
+
+from typing import TYPE_CHECKING, Any, Sequence
+
+from lodol._transport import (
+    APIRequest,
+    APIResponse,
+    expect_list,
+    expect_object,
+    new_idempotency_key,
+    path_id,
+)
+from lodol.models import DeletedFolder, Folder, FolderItem, TrashItem
+from lodol.pagination import AsyncPaginator, Paginator, check_limit
+from lodol.resources._common import object_id, offset_cursor, text
+from lodol.resources.workflows import WorkflowRef, _workflow_id
+
+if TYPE_CHECKING:  # pragma: no cover - only for type hints
+    from lodol.client import AsyncLodol, Lodol
+
+FolderRef = str | Folder | FolderItem
+DeletedFolderRef = str | DeletedFolder | TrashItem
+# What a move moved. (Named here: in the classes, ``list`` is their method.)
+Moved = list[FolderItem]
+
+
+class Folders:
+    """The workspace's folders."""
+
+    def __init__(self, client: Lodol) -> None:
+        self._client = client
+
+    def list(
+        self, *, search: str | None = None, limit: int | None = None
+    ) -> Paginator[Folder]:
+        """The folders the key's member may see, by name (those whose name
+        contains ``search``, if given), each with how many workflows it
+        holds. Loop over the result; pages are fetched as you go.
+        """
+        query = None if search is None else text(search, "search").strip()
+        limit = check_limit(limit)
+
+        def fetch_page(
+            cursor: str | None, size: int
+        ) -> tuple[list[Folder], str | None]:
+            response = self._client._send(_list_request(query, cursor, size))
+            return _parse_page(response)
+
+        return Paginator(fetch_page, limit=limit, noun="folders", order="by name")
+
+    def get(self, folder: FolderRef) -> Folder:
+        """A folder, with what is in it (``folder.contents``)."""
+        response = self._client._send(APIRequest("GET", _path(folder)))
+        return _parse_folder(response)
+
+    def create(self, name: str, *, parent: FolderRef | None = None) -> Folder:
+        """Make a folder, inside ``parent`` or at the top level. A retried
+        request never makes two."""
+        response = self._client._send(_create_request(name, parent))
+        return _parse_folder(response)
+
+    def rename(self, folder: FolderRef, name: str) -> Folder:
+        """Rename a folder."""
+        response = self._client._send(_rename_request(folder, name))
+        return _parse_folder(response)
+
+    def move(
+        self,
+        to: FolderRef | None,
+        *,
+        workflows: Sequence[WorkflowRef] = (),
+        folders: Sequence[FolderRef] = (),
+    ) -> Moved:
+        """Move workflows and folders into the folder ``to``, or, with
+        ``to=None``, out of their folders to the top level. Returns what
+        moved. A retried request never moves them twice."""
+        response = self._client._send(_move_request(to, workflows, folders))
+        return _parse_moved(response)
+
+    def delete(self, folder: FolderRef) -> DeletedFolder:
+        """Delete a folder, with everything in it, to the Trash.
+        ``folders.restore`` brings it all back for 30 days
+        (``deleted.restorable_until``). A retried request never deletes
+        twice."""
+        response = self._client._send(_delete_request(folder))
+        return DeletedFolder.from_api(expect_object(response, "DELETE /folders/{id}"))
+
+    def restore(self, folder: DeletedFolderRef) -> Folder:
+        """Bring a deleted folder back from the Trash, with what it held,
+        where it was. Takes its id, what ``folders.delete`` returned, or its
+        ``TrashItem``. One that isn't in the Trash raises
+        ``NotFoundError``."""
+        response = self._client._send(_restore_request(folder))
+        return _parse_folder(response)
+
+
+class AsyncFolders:
+    """The workspace's folders."""
+
+    def __init__(self, client: AsyncLodol) -> None:
+        self._client = client
+
+    def list(
+        self, *, search: str | None = None, limit: int | None = None
+    ) -> AsyncPaginator[Folder]:
+        """The folders the key's member may see, by name (those whose name
+        contains ``search``, if given), each with how many workflows it
+        holds. Loop over the result with ``async for``; pages are fetched as you go.
+        """
+        query = None if search is None else text(search, "search").strip()
+        limit = check_limit(limit)
+
+        async def fetch_page(
+            cursor: str | None, size: int
+        ) -> tuple[list[Folder], str | None]:
+            response = await self._client._send(_list_request(query, cursor, size))
+            return _parse_page(response)
+
+        return AsyncPaginator(fetch_page, limit=limit, noun="folders", order="by name")
+
+    async def get(self, folder: FolderRef) -> Folder:
+        """A folder, with what is in it (``folder.contents``)."""
+        response = await self._client._send(APIRequest("GET", _path(folder)))
+        return _parse_folder(response)
+
+    async def create(self, name: str, *, parent: FolderRef | None = None) -> Folder:
+        """Make a folder, inside ``parent`` or at the top level. A retried
+        request never makes two."""
+        response = await self._client._send(_create_request(name, parent))
+        return _parse_folder(response)
+
+    async def rename(self, folder: FolderRef, name: str) -> Folder:
+        """Rename a folder."""
+        response = await self._client._send(_rename_request(folder, name))
+        return _parse_folder(response)
+
+    async def move(
+        self,
+        to: FolderRef | None,
+        *,
+        workflows: Sequence[WorkflowRef] = (),
+        folders: Sequence[FolderRef] = (),
+    ) -> Moved:
+        """Move workflows and folders into the folder ``to``, or, with
+        ``to=None``, out of their folders to the top level. Returns what
+        moved. A retried request never moves them twice."""
+        response = await self._client._send(_move_request(to, workflows, folders))
+        return _parse_moved(response)
+
+    async def delete(self, folder: FolderRef) -> DeletedFolder:
+        """Delete a folder, with everything in it, to the Trash.
+        ``folders.restore`` brings it all back for 30 days
+        (``deleted.restorable_until``). A retried request never deletes
+        twice."""
+        response = await self._client._send(_delete_request(folder))
+        return DeletedFolder.from_api(expect_object(response, "DELETE /folders/{id}"))
+
+    async def restore(self, folder: DeletedFolderRef) -> Folder:
+        """Bring a deleted folder back from the Trash, with what it held,
+        where it was. Takes its id, what ``folders.delete`` returned, or its
+        ``TrashItem``. One that isn't in the Trash raises
+        ``NotFoundError``."""
+        response = await self._client._send(_restore_request(folder))
+        return _parse_folder(response)
+
+
+def _folder_id(folder: FolderRef) -> str:
+    if isinstance(folder, FolderItem) and folder.kind != "folder":
+        raise ValueError(f"{folder.name!r} is a {folder.kind}, not a folder")
+    return object_id(folder, (Folder, FolderItem), "folder")
+
+
+def _path(folder: FolderRef, *rest: str) -> str:
+    return "/".join(["/folders", path_id(_folder_id(folder)), *rest])
+
+
+def _list_request(query: str | None, cursor: str | None, size: int) -> APIRequest:
+    params = {"limit": str(size), "offset": cursor or "0"}
+    if query:
+        params["query"] = query
+    return APIRequest("GET", "/folders", params=params)
+
+
+def _parse_page(response: APIResponse) -> tuple[list[Folder], str | None]:
+    body = expect_object(response, "GET /folders")
+    items = expect_list(body.get("folders"), "GET /folders field 'folders'", response)
+    return [Folder.from_api(item) for item in items], offset_cursor(body)
+
+
+def _parse_folder(response: APIResponse) -> Folder:
+    return Folder.from_api(expect_object(response, "/folders/{id}"))
+
+
+def _create_request(name: str, parent: FolderRef | None) -> APIRequest:
+    body: dict[str, Any] = {"name": text(name, "name")}
+    if parent is not None:
+        body["parent_folder_id"] = _folder_id(parent)
+    return APIRequest(
+        "POST",
+        "/folders",
+        body=body,
+        idempotency_key=new_idempotency_key("folder-create"),
+    )
+
+
+def _rename_request(folder: FolderRef, name: str) -> APIRequest:
+    return APIRequest(
+        "PATCH",
+        _path(folder),
+        body={"name": text(name, "name")},
+        idempotency_key=new_idempotency_key("folder-rename"),
+    )
+
+
+def _move_request(
+    to: FolderRef | None,
+    workflows: Sequence[WorkflowRef],
+    folders: Sequence[FolderRef],
+) -> APIRequest:
+    for name, given in (("workflows", workflows), ("folders", folders)):
+        if isinstance(given, str) or not isinstance(given, (list, tuple)):
+            raise TypeError(f"{name} must be a list, not {type(given).__name__}")
+    items = [{"type": "workflow", "id": _workflow_id(w)} for w in workflows]
+    items += [{"type": "folder", "id": _folder_id(f)} for f in folders]
+    if not items:
+        raise ValueError("Nothing to move: give workflows or folders")
+    return APIRequest(
+        "POST",
+        "/folders/move",
+        body={"items": items, "folder_id": None if to is None else _folder_id(to)},
+        idempotency_key=new_idempotency_key("folder-move"),
+    )
+
+
+def _parse_moved(response: APIResponse) -> list[FolderItem]:
+    body = expect_object(response, "POST /folders/move")
+    items = expect_list(body.get("moved"), "POST /folders/move field 'moved'", response)
+    return [FolderItem.from_api(item, str(item.get("type") or "")) for item in items]
+
+
+def _delete_request(folder: FolderRef) -> APIRequest:
+    # Lodol takes an Idempotency-Key here, so a retry replays the first
+    # answer rather than reporting the folder gone.
+    return APIRequest(
+        "DELETE",
+        _path(folder),
+        idempotency_key=new_idempotency_key("folder-delete"),
+    )
+
+
+def _restore_request(folder: DeletedFolderRef) -> APIRequest:
+    if isinstance(folder, TrashItem) and folder.kind != "folder":
+        raise ValueError(
+            f"That's a {folder.kind} in the Trash, not a folder: restore it "
+            f"with lodol.{folder.kind}s.restore"
+        )
+    folder_id = object_id(folder, (DeletedFolder, TrashItem, Folder), "folder")
+    return APIRequest(
+        "POST",
+        f"/folders/{path_id(folder_id)}/restore",
+        idempotency_key=new_idempotency_key("folder-restore"),
+    )
