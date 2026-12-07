@@ -42,7 +42,7 @@ def test_list(client: Lodol, api: FakeAPI) -> None:
             folder_count=1,
         )
     ]
-    assert folders[0].workflows is None and "by name" in repr(client.folders.list())
+    assert folders[0].workflows is None and "by path" in repr(client.folders.list())
 
 
 def test_get_says_whats_in_it(client: Lodol, api: FakeAPI) -> None:
@@ -95,6 +95,33 @@ def test_create_rename_and_move(client: Lodol, api: FakeAPI) -> None:
     }
     assert moved == [FolderItem(type="workflow", id="665f", name="Monthly report")]
     assert all("Idempotency-Key" in request.headers for request in api.requests)
+
+
+def test_move_documents_and_websites(client: Lodol, api: FakeAPI) -> None:
+    api.queue(respond(200, {"moved": [], "folder_id": "6b10"}))
+
+    client.folders.move("6b10", documents=["d1"], websites=[" w1 "])
+
+    assert api.body(0) == {
+        "items": [{"type": "document", "id": "d1"}, {"type": "website", "id": "w1"}],
+        "folder_id": "6b10",
+    }
+
+
+def test_a_website_in_the_trash_is_restored_in_lodol(
+    client: Lodol, api: FakeAPI
+) -> None:
+    api.queue(
+        respond(200, {"items": [{"type": "website", "id": "a1"}], "next_cursor": None})
+    )
+
+    (website,) = client.trash.list(type="website")
+
+    assert api.sent()[2] == {"type": "website", "limit": "100"}
+    with pytest.raises(ValueError, match="restore it in Lodol"):
+        client.folders.restore(website)
+    with pytest.raises(ValueError, match="restore it in Lodol"):
+        client.workflows.restore(website)
 
 
 def test_delete_and_restore(client: Lodol, api: FakeAPI) -> None:
@@ -175,7 +202,7 @@ WORKFLOW_IN_TRASH = TrashItem(type="workflow", id="665f", name="Monthly report")
             ValueError,
             "not a folder",
         ),
-        (lambda c: c.trash.list(type="document"), ValueError, "type"),
+        (lambda c: c.trash.list(type="run"), ValueError, "type"),
         (lambda c: c.trash.list(limit=0), ValueError, "limit"),
     ],
 )

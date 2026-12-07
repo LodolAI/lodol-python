@@ -140,7 +140,7 @@ Deleting a run removes it from the history, as deleting it in Lodol does, along 
 
 ## Answer approvals
 
-A workflow's **Ask a person** step (**Request approval** in older workflows and Lodol Gov) pauses its run until someone answers. Your own system can answer instead of a person in Lodol:
+A workflow's **Ask a person** step (**Request approval** in older workflows) pauses its run until someone answers. Your own system can answer instead of a person in Lodol:
 
 ```python
 run = lodol.workflows.run("4e8d...")
@@ -166,7 +166,9 @@ for approval in lodol.approvals.list():  # pending ones, newest first
         lodol.approvals.approve(approval, comment="Matches the purchase order")
         # or lodol.approvals.reject(approval, comment="Wrong amount")
     elif approval.buttons:
-        lodol.approvals.answer(approval, approval.buttons[0])
+        # Some requests need a written answer alongside the button.
+        reply = "Done" if approval.written_answer == "required" else None
+        lodol.approvals.answer(approval, approval.buttons[0], reply=reply)
     else:
         lodol.approvals.reply(approval, "The PO number is 4471")
 ```
@@ -236,7 +238,7 @@ for version in lodol.workflows.versions("665f...", limit=5):
     print(version.number, version.name, version.saved_at, version.current)
 ```
 
-Every save makes a version, newest first, with who saved it (`saved_by`, a `Person`); `version.name` is what a person called it, if anyone did, and `named_only=True` keeps only those. `workflows.restore_version(workflow, version)` makes an earlier one current, saved as a new version, so the one it replaces stays in the history; it returns the workflow, whose `version_id` names the new version. A workflow that was on stays on, running the restored version.
+Every save makes a version, newest first, with who saved it (`saved_by`, a `Person`); `version.name` is what a person called it, if anyone did, and `named_only=True` keeps only those. `workflows.restore_version(workflow, version)` makes an earlier one current, saved as a new version, so the one it replaces stays in the history; it returns the workflow, whose `version_id` names the new version. A workflow that was on stays on, running the restored version, unless the restored version's trigger can't start: then it's turned off.
 
 ### When a workflow fails
 
@@ -360,9 +362,9 @@ for row in lodol.values.rows(prices):
 
 `create` takes a value (text, a number, true or false, a list or a dict), or `columns` alone to start an empty table. A name is letters, numbers and underscores, not starting with a number, and can't be changed. By default every workflow can read a Value; `workflows=[...]` limits it to those, and `workflows_can_change=True` lets running workflows change it, such as a counter they add to. `values.update` changes either later, and `values.set` replaces what it holds.
 
-`values.list()` lists them by name, each with its `type` (`"table"`, or the single value's: `"text"`, `"number"`, `"boolean"`, `"list"` or `"object"`, or `None` for one that holds nothing) and a table's `columns` and `row_count`; `values.get` adds a single value's `value`, and `values.rows` loops over a table's rows, each a `TableRow` with its `index` and its cells (`data`). Secrets aren't listed: they're set in Lodol. `values.delete` deletes one for good; it needs a key with the **Delete values** scope (`values:delete`), which isn't ticked by default.
+`values.list()` lists them by name, each with its `type` (`"table"`, or the single value's: `"text"`, `"number"`, `"boolean"`, `"list"` or `"object"`, or `None` for one that holds nothing) and a table's `columns` and `row_count`. A list shortens what it shows: up to 12 columns, each name cut to 40 characters, and up to 5 of the workflows a Value is for. `values.get` gives them in full, so read a Value with it before building rows or a `values.update` from its `columns` or `workflow_ids`. `values.get` also adds a single value's `value`, and `values.rows` loops over a table's rows, each a `TableRow` with its `index` and its cells (`data`). Secrets aren't listed: they're set in Lodol. `values.delete` deletes one for good; it needs a key with the **Delete values** scope (`values:delete`), which isn't ticked by default.
 
-`replace_row` and `remove_row` take a row as `rows` gave it: if someone (or a workflow) has changed it since, it's left alone and you get `ConflictError` with `code` `"row_changed"`, so read the table again. `replace_row` returns the row as it now is. Removing a row moves the ones after it up. These need a key with the **values:read** or **values:write** scope.
+`replace_row` and `remove_row` take a row as `rows` gave it: if someone (or a workflow) has changed it since, it's left alone and you get `ConflictError` with `code` `"row_changed"`, so read the table again. `replace_row` returns the row as it now is. Removing a row moves the ones after it up. These need a key with the **values:write** scope.
 
 ## Folders and the Trash
 
@@ -380,7 +382,7 @@ for item in lodol.trash.list():
 lodol.folders.restore(deleted)
 ```
 
-`folders.list()` lists the folders by name, each with how many workflows and folders it holds (`workflow_count`, `folder_count`); `folders.get`, and the calls that make, rename or restore one, say what's in it (`folders` and `workflows`). `move(to, workflows=..., folders=...)` moves workflows and folders into a folder, or out of their folders to the top level with `to=None`. Deleting a folder moves it, with everything in it, to the Trash; `folders.restore` brings it all back where it was within 30 days. `trash.list()` lists what's there, most recently deleted first (`type="workflow"` or `"folder"` for one kind), and `workflows.restore` and `folders.restore` take an item from it. Reading folders needs the **List workflows** scope, changing them **Create and edit workflows**, and deleting, restoring and the Trash **Delete workflows**.
+`folders.list()` lists the folders by path, each folder followed by its subfolders, each with how many workflows and folders it holds (`workflow_count`, `folder_count`); `folders.get`, and the calls that make, rename or restore one, say what's in it (`folders` and `workflows`). `move(to, workflows=..., folders=..., documents=..., websites=...)` moves them into a folder, or out of their folders to the top level with `to=None`. Deleting a folder moves it, with everything in it, to the Trash; `folders.restore` brings it all back where it was within 30 days. `trash.list()` lists what's there, most recently deleted first (`type="workflow"`, `"folder"`, `"document"` or `"website"` for one kind), and `workflows.restore` and `folders.restore` take an item from it; documents and websites are restored in Lodol. Reading folders needs the **List workflows** scope, changing them **Create and edit workflows**, and deleting, restoring and the Trash **Delete workflows**.
 
 ## Your key and your plan
 

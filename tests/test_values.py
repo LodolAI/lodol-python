@@ -196,3 +196,12 @@ def test_a_call_is_checked_before_anything_is_sent(
         call(client)
 
     assert api.requests == []
+
+
+def test_a_value_holding_nothing_has_no_type(client: Lodol, api: FakeAPI) -> None:
+    api.queue(respond(200, {**COUNT, "type": "null", "value": None}))
+
+    value = client.values.get("6a20")
+
+    assert value.type is None
+    assert value.value is None

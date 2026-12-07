@@ -1055,8 +1055,9 @@ class Value:
     applies_to: str | None = None
     """``"all_workflows"`` or ``"chosen_workflows"``."""
     workflow_ids: list[str] = field(default_factory=list, hash=False)
-    """The chosen workflows it applies to, those the key's member can see.
-    Their names are in ``raw["workflows"]``."""
+    """The chosen workflows it applies to, those the key's member can see:
+    up to 5 in ``values.list``, up to 50 in ``values.get``. Their names are
+    in ``raw["workflows"]``."""
     workflows_can_change: bool | None = None
     """Whether running workflows may change it, as well as read it."""
     updated_at: dt.datetime | None = None
@@ -1073,7 +1074,8 @@ class Value:
         return cls(
             id=str(raw.get("id") or ""),
             name=str(raw.get("name") or ""),
-            type=_optional_str(raw.get("type")),
+            # Lodol says "null" for a Value that holds nothing.
+            type=None if raw.get("type") == "null" else _optional_str(raw.get("type")),
             value=raw.get("value"),
             columns=_texts(raw.get("columns")),
             row_count=_optional_int(raw.get("row_count")),
@@ -1164,7 +1166,8 @@ class TrashItem:
     ``restorable_until`` and is deleted for good after."""
 
     type: str
-    """``"workflow"`` or ``"folder"`` (with what it held)."""
+    """``"workflow"``, ``"folder"`` (with what it held), ``"document"`` or
+    ``"website"``. Documents and websites are restored in Lodol."""
     id: str
     name: str = ""
     deleted_at: dt.datetime | None = None

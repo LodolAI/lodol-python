@@ -17,9 +17,16 @@ from lodol._transport import (
     new_idempotency_key,
     path_id,
 )
+from lodol.exceptions import APIResponseValidationError
 from lodol.models import Deleted, Folder, FolderItem, TrashItem
 from lodol.pagination import AsyncPaginator, Paginator, check_limit
-from lodol.resources._common import list_request, object_id, parse_page, text
+from lodol.resources._common import (
+    list_request,
+    object_id,
+    parse_page,
+    restore_with,
+    text,
+)
 from lodol.resources.workflows import WorkflowRef, _workflow_id
 
 if TYPE_CHECKING:  # pragma: no cover - only for type hints
@@ -40,9 +47,9 @@ class Folders:
     def list(
         self, *, search: str | None = None, limit: int | None = None
     ) -> Paginator[Folder]:
-        """The folders the key's member may see, by name (those whose name
-        contains ``search``, if given), each with how many workflows it
-        holds. Loop over the result; pages are fetched as you go.
+        """The folders the key's member may see, by path, so each is
+        followed by its subfolders (those whose name contains ``search``, if
+        given), each with how many workflows it holds. Loop over the result; pages are fetched as you go.
         """
         query = None if search is None else text(search, "search").strip()
         limit = check_limit(limit)
@@ -53,7 +60,7 @@ class Folders:
             response = self._client._send(_list_request(query, cursor, size))
             return _parse_page(response)
 
-        return Paginator(fetch_page, limit=limit, noun="folders", order="by name")
+        return Paginator(fetch_page, limit=limit, noun="folders", order="by path")
 
     def get(self, folder: FolderRef) -> Folder:
         """A folder, with the folders and workflows in it."""
@@ -77,11 +84,16 @@ class Folders:
         *,
         workflows: Sequence[WorkflowRef] = (),
         folders: Sequence[FolderRef] = (),
+        documents: Sequence[str] = (),
+        websites: Sequence[str] = (),
     ) -> Moved:
-        """Move workflows and folders into the folder ``to``, or, with
-        ``to=None``, out of their folders to the top level. Returns what
-        moved. A retried request never moves them twice."""
-        response = self._client._send(_move_request(to, workflows, folders))
+        """Move workflows, folders, documents and websites (by id) into the
+        folder ``to``, or, with ``to=None``, out of their folders to the top
+        level. Returns what moved. A retried request never moves them
+        twice."""
+        response = self._client._send(
+            _move_request(to, workflows, folders, documents, websites)
+        )
         return _parse_moved(response)
 
     def delete(self, folder: FolderRef) -> Deleted:
@@ -110,9 +122,9 @@ class AsyncFolders:
     def list(
         self, *, search: str | None = None, limit: int | None = None
     ) -> AsyncPaginator[Folder]:
-        """The folders the key's member may see, by name (those whose name
-        contains ``search``, if given), each with how many workflows it
-        holds. Loop over the result with ``async for``; pages are fetched as you go.
+        """The folders the key's member may see, by path, so each is
+        followed by its subfolders (those whose name contains ``search``, if
+        given), each with how many workflows it holds. Loop over the result with ``async for``; pages are fetched as you go.
         """
         query = None if search is None else text(search, "search").strip()
         limit = check_limit(limit)
@@ -123,7 +135,7 @@ class AsyncFolders:
             response = await self._client._send(_list_request(query, cursor, size))
             return _parse_page(response)
 
-        return AsyncPaginator(fetch_page, limit=limit, noun="folders", order="by name")
+        return AsyncPaginator(fetch_page, limit=limit, noun="folders", order="by path")
 
     async def get(self, folder: FolderRef) -> Folder:
         """A folder, with the folders and workflows in it."""
@@ -147,11 +159,16 @@ class AsyncFolders:
         *,
         workflows: Sequence[WorkflowRef] = (),
         folders: Sequence[FolderRef] = (),
+        documents: Sequence[str] = (),
+        websites: Sequence[str] = (),
     ) -> Moved:
-        """Move workflows and folders into the folder ``to``, or, with
-        ``to=None``, out of their folders to the top level. Returns what
-        moved. A retried request never moves them twice."""
-        response = await self._client._send(_move_request(to, workflows, folders))
+        """Move workflows, folders, documents and websites (by id) into the
+        folder ``to``, or, with ``to=None``, out of their folders to the top
+        level. Returns what moved. A retried request never moves them
+        twice."""
+        response = await self._client._send(
+            _move_request(to, workflows, folders, documents, websites)
+        )
         return _parse_moved(response)
 
     async def delete(self, folder: FolderRef) -> Deleted:
@@ -219,14 +236,29 @@ def _move_request(
     to: FolderRef | None,
     workflows: Sequence[WorkflowRef],
     folders: Sequence[FolderRef],
+    documents: Sequence[str] = (),
+    websites: Sequence[str] = (),
 ) -> APIRequest:
-    for name, given in (("workflows", workflows), ("folders", folders)):
+    given_lists = (
+        ("workflows", workflows),
+        ("folders", folders),
+        ("documents", documents),
+        ("websites", websites),
+    )
+    for name, given in given_lists:
         if isinstance(given, str) or not isinstance(given, (list, tuple)):
             raise TypeError(f"{name} must be a list, not {type(given).__name__}")
     items = [{"type": "workflow", "id": _workflow_id(w)} for w in workflows]
     items += [{"type": "folder", "id": _folder_id(f)} for f in folders]
+    for kind, ids in (("document", documents), ("website", websites)):
+        for ident in ids:
+            if not isinstance(ident, str) or not ident.strip():
+                raise TypeError(f"Each {kind} must be its id, as text")
+            items.append({"type": kind, "id": ident.strip()})
     if not items:
-        raise ValueError("Nothing to move: give workflows or folders")
+        raise ValueError(
+            "Nothing to move: give workflows, folders, documents or websites"
+        )
     return APIRequest(
         "POST",
         "/folders/move",
@@ -238,6 +270,12 @@ def _move_request(
 def _parse_moved(response: APIResponse) -> list[FolderItem]:
     body = expect_object(response, "POST /folders/move")
     items = expect_list(body.get("moved"), "POST /folders/move field 'moved'", response)
+    if not all(isinstance(item, dict) for item in items):
+        raise APIResponseValidationError(
+            "POST /folders/move field 'moved' held something other than objects",
+            status_code=response.status_code,
+            body=body,
+        )
     return [FolderItem.from_api(item, str(item.get("type") or "")) for item in items]
 
 
@@ -254,8 +292,8 @@ def _delete_request(folder: FolderRef) -> APIRequest:
 def _restore_request(folder: DeletedRef) -> APIRequest:
     if isinstance(folder, TrashItem) and folder.type != "folder":
         raise ValueError(
-            f"That's a {folder.type} in the Trash, not a folder: restore it "
-            f"with lodol.{folder.type}s.restore"
+            f"That's a {folder.type} in the Trash, not a folder: "
+            + restore_with(folder.type)
         )
     folder_id = object_id(folder, (Deleted, TrashItem, Folder), "folder")
     return APIRequest(

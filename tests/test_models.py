@@ -223,6 +223,7 @@ def test_errors_cross_process_boundaries() -> None:
     assert isinstance(limit, lodol.RunLimitError)
     assert limit.resets_at == dt.datetime(2026, 11, 1, tzinfo=UTC)
     assert limit.response is not None and limit.response.status_code == 429
+    assert limit.response.json()["error_code"] == "monthly_run_limit"
     failed = pickle.loads(pickle.dumps(errors[2]))
     assert isinstance(failed, lodol.RunFailedError) and failed.run == run
     assert isinstance(pickle.loads(pickle.dumps(errors[3])), TimeoutError)
@@ -460,3 +461,24 @@ def test_a_value_that_holds_nothing_has_no_type() -> None:
 
     assert empty.type is None and empty.value is None and not empty.is_table
     assert flag.type == "boolean" and flag.value is True
+
+
+def test_a_pickled_error_never_carries_the_api_key() -> None:
+    request = httpx2.Request(
+        "GET",
+        "https://api-prod.lodol.com/api/v1/workflows/x",
+        headers={"Authorization": "Bearer sk_live_secret"},
+    )
+    response = httpx2.Response(
+        404, json={"error": "Workflow not found"}, request=request
+    )
+    error = lodol.NotFoundError(
+        "Workflow not found", status_code=404, code=None, body={}, response=response
+    )
+
+    pickled = pickle.dumps(error)
+
+    assert b"sk_live_secret" not in pickled
+    copy = pickle.loads(pickled)
+    assert copy.response.status_code == 404
+    assert copy.response.json() == {"error": "Workflow not found"}

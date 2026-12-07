@@ -28,7 +28,13 @@ from lodol.models import (
     parse_datetime,
 )
 from lodol.pagination import AsyncPaginator, Paginator, check_limit
-from lodol.resources._common import list_request, object_id, parse_page, text
+from lodol.resources._common import (
+    list_request,
+    object_id,
+    parse_page,
+    restore_with,
+    text,
+)
 from lodol.resources.runs import check_wait_options, warn_listening
 
 if TYPE_CHECKING:  # pragma: no cover - only for type hints
@@ -903,8 +909,8 @@ def _restore_request(workflow: DeletedWorkflowRef) -> APIRequest:
     workflow_id = object_id(workflow, (Deleted, TrashItem, Workflow), "workflow")
     if isinstance(workflow, TrashItem) and workflow.type != "workflow":
         raise ValueError(
-            f"That's a {workflow.type} in the Trash, not a workflow: restore it "
-            f"with lodol.{workflow.type}s.restore"
+            f"That's a {workflow.type} in the Trash, not a workflow: "
+            + restore_with(workflow.type)
         )
     return APIRequest(
         "POST",
@@ -949,7 +955,9 @@ def _parse_next_runs(response: APIResponse) -> list[dt.datetime]:
             status_code=response.status_code,
             body=body,
         )
-    return [moment for moment in map(parse_datetime, times) if moment is not None]
+    # Sorted here, as Lodol sorts them as text: two schedules in different
+    # time zones would otherwise come out of order.
+    return sorted(moment for moment in map(parse_datetime, times) if moment is not None)
 
 
 def _next_runs_request(workflow: WorkflowRef, count: int | None) -> APIRequest:

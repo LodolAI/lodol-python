@@ -56,3 +56,11 @@ def parse_page(
     items = expect_list(body.get(key), f"{context} field '{key}'", response)
     next_cursor = body.get("next_cursor")
     return [parse(item) for item in items], (str(next_cursor) if next_cursor else None)
+
+
+def restore_with(item_type: str) -> str:
+    """Where to restore something of this type from the Trash, as the end of
+    a sentence."""
+    if item_type in ("workflow", "folder"):
+        return f"restore it with lodol.{item_type}s.restore"
+    return "restore it in Lodol"

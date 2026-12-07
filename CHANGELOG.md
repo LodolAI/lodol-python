@@ -38,6 +38,12 @@ Lodol's developer API now names things the same way everywhere, and the SDK foll
 
 ### Fixed
 
+- **A pickled error no longer carries the API key.** An API error kept the HTTP response, whose request held the `Authorization` header, so a task queue that stores a failed task's exception stored the key. A pickled error's `response` now comes without its request; its status, headers and body are kept.
+- **`workflows.next_runs` is soonest first** when a workflow's schedules are in different time zones. Lodol sorted the times as text, so `09:00-05:00` came before `13:00+00:00`.
+- **A Value that holds nothing has `type` `None`**, as documented, not `"null"`.
+- **The Trash's documents and websites.** `trash.list(type="document")` and `type="website"` work, and `folders.move` takes `documents=` and `websites=`. `workflows.restore` and `folders.restore`, given one, say it's restored in Lodol, not to call a `lodol.websites` that doesn't exist.
+- **Lodol Local over HTTPS on your own machine** is reached directly, never through a proxy from the environment, as over HTTP.
+- **A closed client says so** with a `LodolError`, not httpx's `RuntimeError`, and a `timeout` of `nan` is refused.
 - **A wait with `timeout=0` looks at the run.** `workflows.run(..., wait=True, timeout=0)`, `runs.retry(..., wait=True, timeout=0)` and `runs.wait(run, timeout=0)` given a `Run` raised `WaitTimeoutError` ("it couldn't be checked") without asking Lodol, where `runs.wait(run_id, timeout=0)` checked once. They now all check once.
 - **A timed-out check says how long it had.** `APITimeoutError` named the client's `timeout`, not the shorter one a wait gives its checks near the deadline.
 - **`approvals.answer` matches a button as Lodol does**, ignoring case and spacing, so `"Post  it"` is no longer refused before it's sent for a request whose button is `"Post it"`.

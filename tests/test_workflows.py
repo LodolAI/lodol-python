@@ -840,7 +840,9 @@ def test_next_runs(client: Lodol, api: FakeAPI) -> None:
             200,
             {
                 "workflow_id": "9b2e",
-                "next_runs": ["2026-10-28T10:30:00+00:00", "2026-10-28T11:00:00Z"],
+                # Out of order, as Lodol sorts them as text: 06:00-05:00 is
+                # 11:00 UTC.
+                "next_runs": ["2026-10-28T06:00:00-05:00", "2026-10-28T10:30:00Z"],
             },
         ),
         respond(200, {"workflow_id": "9b2e", "next_runs": "soon"}),
@@ -853,6 +855,7 @@ def test_next_runs(client: Lodol, api: FakeAPI) -> None:
         dt.datetime(2026, 10, 28, 10, 30, tzinfo=dt.timezone.utc),
         dt.datetime(2026, 10, 28, 11, tzinfo=dt.timezone.utc),
     ]
+    assert times[1].utcoffset() == dt.timedelta(hours=-5)
     with pytest.raises(APIResponseValidationError, match="'next_runs'"):
         client.workflows.next_runs("9b2e")
 

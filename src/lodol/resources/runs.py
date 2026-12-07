@@ -51,7 +51,7 @@ _PASSING_TROUBLE = (APIConnectionError, InternalServerError, RateLimitError)
 
 # The statuses runs can be listed by: every one a run is kept in. A run reads
 # "stopping" only in what stopping it returns; Lodol lists it as running until
-# it has stopped, and would ignore "stopping" as a filter, listing every run.
+# it has stopped, and refuses "stopping" as a filter.
 _LISTED_STATUSES = tuple(
     status.value for status in RunStatus if status is not RunStatus.STOPPING
 )

@@ -13,6 +13,7 @@ import decimal
 import ipaddress
 import json
 import logging
+import math
 import os
 import random
 import re
@@ -39,6 +40,7 @@ from lodol.exceptions import (
     ConnectInBrowserError,
     ConflictError,
     InternalServerError,
+    LodolError,
     NotFoundError,
     PaymentRequiredError,
     PermissionDeniedError,
@@ -299,10 +301,17 @@ def _is_loopback(host: str) -> bool:
         return False
 
 
+def check_open(http_client: httpx2.Client | httpx2.AsyncClient) -> None:
+    if http_client.is_closed:
+        raise LodolError(
+            "This client has been closed: make a new one to send more requests"
+        )
+
+
 def check_timeout(timeout: float) -> float:
     if isinstance(timeout, bool) or not isinstance(timeout, (int, float)):
         raise ConfigurationError("timeout must be a number of seconds")
-    if timeout <= 0:
+    if not timeout > 0 or math.isnan(timeout):
         raise ConfigurationError("timeout must be greater than 0")
     return float(timeout)
 
@@ -644,9 +653,11 @@ class BaseClient:
 
     @property
     def _trusts_environment(self) -> bool:
-        # Proxy settings from the environment would carry plain-HTTP traffic,
-        # key and all, through the proxy: Lodol Local is reached directly.
-        return urlsplit(self.base_url).scheme != "http"
+        # Proxy settings from the environment would carry the traffic, key
+        # and all, through the proxy: Lodol Local on this machine is reached
+        # directly, over http or https.
+        parts = urlsplit(self.base_url)
+        return parts.scheme != "http" and not _is_loopback(parts.hostname or "")
 
     def _prepare(self, request: APIRequest) -> tuple[str, dict[str, str], bytes | None]:
         headers = {
@@ -709,6 +720,7 @@ class SyncAPIClient(BaseClient):
         max_retries: int | None = None,
         timeout: float | None = None,
     ) -> APIResponse:
+        check_open(self._http_client)
         url, headers, content = self._prepare(request)
         retries = self.max_retries if max_retries is None else max_retries
         timeouts = self._timeouts if timeout is None else http_timeouts(timeout)
@@ -796,6 +808,7 @@ class AsyncAPIClient(BaseClient):
         max_retries: int | None = None,
         timeout: float | None = None,
     ) -> APIResponse:
+        check_open(self._http_client)
         url, headers, content = self._prepare(request)
         retries = self.max_retries if max_retries is None else max_retries
         timeouts = self._timeouts if timeout is None else http_timeouts(timeout)
