@@ -42,7 +42,9 @@ class Values:
         """The workspace's Values the key's member may see, by name:
         those whose name contains ``search``, if given. A listed table has
         its ``columns`` and ``row_count``; a single value's ``value`` is
-        left out (``values.get`` has it). Secrets aren't listed. Loop over the result;
+        left out (``values.get`` has it). A list shortens ``columns`` (up to
+        12, each cut to 40 characters) and ``workflow_ids`` (up to 5):
+        ``values.get`` gives them in full. Secrets aren't listed. Loop over the result;
         pages are fetched as you go, and ``limit`` stops after that many.
         """
         query = None if search is None else text(search, "search").strip()
@@ -175,7 +177,9 @@ class AsyncValues:
         """The workspace's Values the key's member may see, by name:
         those whose name contains ``search``, if given. A listed table has
         its ``columns`` and ``row_count``; a single value's ``value`` is
-        left out (``values.get`` has it). Secrets aren't listed. Loop over the result with ``async for``;
+        left out (``values.get`` has it). A list shortens ``columns`` (up to
+        12, each cut to 40 characters) and ``workflow_ids`` (up to 5):
+        ``values.get`` gives them in full. Secrets aren't listed. Loop over the result with ``async for``;
         pages are fetched as you go, and ``limit`` stops after that many.
         """
         query = None if search is None else text(search, "search").strip()

@@ -24,8 +24,13 @@ class LodolError(Exception):
     def __reduce__(self) -> tuple[Any, ...]:
         # Rebuilt from its parts rather than through __init__, whose keyword
         # arguments pickle can't supply, so an error can cross a process
-        # boundary (multiprocessing, concurrent.futures, task queues).
-        return (_rebuild, (type(self), self.args, self.__dict__))
+        # boundary (multiprocessing, concurrent.futures, task queues). The
+        # HTTP response goes without the request it answered, whose headers
+        # carry the API key: a task queue keeps what it pickles.
+        state = dict(self.__dict__)
+        if state.get("response") is not None:
+            state["response"] = _without_request(state["response"])
+        return (_rebuild, (type(self), self.args, state))
 
 
 class ConfigurationError(LodolError):
@@ -235,6 +240,24 @@ class RunLimitError(RateLimitError):
 
 class InternalServerError(APIStatusError):
     """5xx: something went wrong on Lodol's side. The client already retried."""
+
+
+def _without_request(response: httpx2.Response) -> httpx2.Response:
+    import httpx2  # pylint: disable=import-outside-toplevel,redefined-outer-name
+
+    # Its content is already decoded, so it no longer has the encoding the
+    # headers name, or their length.
+    headers = [
+        (name, value)
+        for name, value in response.headers.multi_items()
+        if name.lower() not in ("content-encoding", "content-length")
+    ]
+    return httpx2.Response(
+        response.status_code,
+        headers=headers,
+        content=response.content,
+        extensions={"reason_phrase": response.reason_phrase.encode()},
+    )
 
 
 def _rebuild(

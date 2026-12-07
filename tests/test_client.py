@@ -8,7 +8,7 @@ import httpx2
 import pytest
 
 import lodol
-from lodol import ConfigurationError, Lodol
+from lodol import ConfigurationError, Lodol, LodolError
 from lodol.constants import USER_AGENT
 from tests.conftest import API, FakeAPI, respond
 
@@ -130,6 +130,19 @@ def test_leaves_a_given_http_client_open_for_its_owner() -> None:
     http.close()
 
 
+def test_a_closed_client_says_so() -> None:
+    client = Lodol(api_key="k")
+    client.close()
+
+    with pytest.raises(LodolError, match="closed"):
+        client.workflows.get("665f")
+
+
+def test_a_timeout_must_be_a_number_of_seconds() -> None:
+    with pytest.raises(ConfigurationError, match="greater than 0"):
+        Lodol(api_key="k", timeout=float("nan"))
+
+
 def test_request_reaches_any_endpoint(client: Lodol, api: FakeAPI) -> None:
     api.queue(respond(200, {"approvals": [], "next_cursor": None}))
 
@@ -194,6 +207,9 @@ def test_lodol_local_is_reached_directly_never_through_a_proxy(
     # However the scheme is written.
     with Lodol(api_key="k", base_url="HTTP://localhost:3901") as shouted:
         assert shouted._http_client.trust_env is False
+    # Over HTTPS too, on this machine.
+    with Lodol(api_key="k", base_url="https://localhost:3901") as secure:
+        assert secure._http_client.trust_env is False
 
 
 def test_request_repeats_a_parameter_given_a_list(client: Lodol, api: FakeAPI) -> None:

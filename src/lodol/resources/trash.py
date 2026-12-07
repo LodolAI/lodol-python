@@ -14,8 +14,8 @@ from lodol.resources._common import list_request, parse_page, text
 if TYPE_CHECKING:  # pragma: no cover - only for type hints
     from lodol.client import AsyncLodol, Lodol
 
-# What the Trash holds that the SDK can restore.
-_TYPES = ("workflow", "folder")
+# What the Trash holds. Documents and websites are restored in Lodol.
+_TYPES = ("workflow", "folder", "document", "website")
 
 
 class Trash:
@@ -32,7 +32,8 @@ class Trash:
         limit: int | None = None,
     ) -> Paginator[TrashItem]:
         """What is in the Trash, most recently deleted first: everything,
-        or one ``type`` (``"workflow"`` or ``"folder"``), or what has
+        or one ``type`` (``"workflow"``, ``"folder"``, ``"document"`` or
+        ``"website"``), or what has
         ``search`` in its name. A folder's contents go with it, and aren't
         listed. ``workflows.restore`` and ``folders.restore`` take an item.
         Loop over the result; pages are fetched as you go."""
@@ -62,7 +63,8 @@ class AsyncTrash:
         limit: int | None = None,
     ) -> AsyncPaginator[TrashItem]:
         """What is in the Trash, most recently deleted first: everything,
-        or one ``type`` (``"workflow"`` or ``"folder"``), or what has
+        or one ``type`` (``"workflow"``, ``"folder"``, ``"document"`` or
+        ``"website"``), or what has
         ``search`` in its name. A folder's contents go with it, and aren't
         listed. ``workflows.restore`` and ``folders.restore`` take an item.
         Loop over the result with ``async for``; pages are fetched as you
@@ -83,7 +85,10 @@ def _filters(type_: str | None, search: str | None) -> dict[str, str | list[str]
     filters: dict[str, str | list[str]] = {}
     if type_ is not None:
         if type_ not in _TYPES:
-            raise ValueError(f"type must be 'workflow' or 'folder', not {type_!r}")
+            raise ValueError(
+                "type must be 'workflow', 'folder', 'document' or 'website', "
+                f"not {type_!r}"
+            )
         filters["type"] = type_
     if search is not None:
         filters["search"] = text(search, "search").strip()
