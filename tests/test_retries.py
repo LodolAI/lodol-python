@@ -28,7 +28,7 @@ from lodol import (
     RateLimitError,
     RunLimitError,
 )
-from lodol import _transport
+from lodol import _transport, constants
 from tests.conftest import FakeAPI, FakeClock, respond, run_json
 
 RUN_STARTED = respond(202, run_json())
@@ -481,14 +481,14 @@ def test_an_earlier_attempt_asking_again_at_once_still_gives_up(
         {"error": "A request with this Idempotency-Key is currently being processed."},
         {"Retry-After": retry_after},
     )
-    pauses = int(300 / _transport.constants.IN_FLIGHT_MIN_PAUSE)
+    pauses = int(300 / constants.IN_FLIGHT_MIN_PAUSE)
     api.queue(httpx2.ReadTimeout("slow"), *[in_flight] * (pauses + 1))
 
     with pytest.raises(ConflictError, match="still working on an earlier attempt"):
         client.workflows.run("665f")
 
     in_flight_pauses = clock.sleeps[1:]
-    assert min(in_flight_pauses) == _transport.constants.IN_FLIGHT_MIN_PAUSE
+    assert min(in_flight_pauses) == constants.IN_FLIGHT_MIN_PAUSE
     assert sum(in_flight_pauses) <= 300
 
 
