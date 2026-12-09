@@ -254,6 +254,17 @@ def test_run_names_an_input_that_cant_be_sent(client: Lodol, api: FakeAPI) -> No
     assert api.requests == []
 
 
+@pytest.mark.parametrize("number", [float("nan"), float("inf"), -float("inf")])
+def test_run_refuses_an_input_json_has_no_word_for(
+    client: Lodol, api: FakeAPI, number: float
+) -> None:
+    """Python would write NaN and Infinity, which aren't JSON."""
+    with pytest.raises(TypeError, match=r"Input 'total': NaN and infinity can't"):
+        client.workflows.run("665f", inputs={"total": {"amount": number}})
+
+    assert api.requests == []
+
+
 def test_run_refuses_inputs_that_arent_a_dict(client: Lodol, api: FakeAPI) -> None:
     with pytest.raises(TypeError, match="dict of input names to values, not list"):
         client.workflows.run("665f", inputs=[("client", "Acme")])  # type: ignore[arg-type]

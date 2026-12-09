@@ -28,6 +28,8 @@ MAX_RETRY_AFTER = 60.0
 # Idempotency-Key) that Lodol is still working on: as long as the server
 # holds its lock on that key.
 IN_FLIGHT_MAX_WAIT = 300.0
+# The least it pauses between those asks, whatever Retry-After says.
+IN_FLIGHT_MIN_PAUSE = 0.5
 # The most an idempotency key can be, as Lodol takes them.
 MAX_IDEMPOTENCY_KEY_LENGTH = 256
 

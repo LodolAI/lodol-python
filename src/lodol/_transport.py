@@ -192,10 +192,25 @@ def path_id(value: str) -> str:
 
 def encode_json(value: Any) -> bytes:
     # Keys sorted: Lodol tells a retry from a new request by its exact bytes,
-    # so the same inputs must always be sent the same way.
-    return json.dumps(
-        value, default=_json_default, ensure_ascii=False, sort_keys=True
-    ).encode()
+    # so the same inputs must always be sent the same way. NaN and infinity
+    # are refused: Python would write them as NaN and Infinity, which aren't
+    # JSON, and Lodol can't read them.
+    try:
+        encoded = json.dumps(
+            value,
+            default=_json_default,
+            ensure_ascii=False,
+            sort_keys=True,
+            allow_nan=False,
+        )
+    except ValueError as exc:
+        if "JSON compliant" not in str(exc):
+            raise
+        raise ValueError(
+            "NaN and infinity can't be sent to Lodol: JSON has no word for them. "
+            "Use a number, or None."
+        ) from None
+    return encoded.encode()
 
 
 def _json_default(value: Any) -> Any:
@@ -394,7 +409,10 @@ def in_flight_delay(response: httpx2.Response, request: APIRequest) -> float | N
     retry_after = retry_after_seconds(response.headers)
     if retry_after is None or retry_after > constants.MAX_RETRY_AFTER:
         return None
-    return retry_after
+    # Never less than a moment: a Retry-After of 0, or a date already past,
+    # would otherwise ask again at once, and the five minutes it is waited
+    # for would never add up.
+    return max(retry_after, constants.IN_FLIGHT_MIN_PAUSE)
 
 
 def backoff(retries_taken: int) -> float:

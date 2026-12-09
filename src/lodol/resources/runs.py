@@ -655,6 +655,8 @@ def check_wait_timeout(timeout: float | None) -> float | None:
         return None
     if isinstance(timeout, bool) or not isinstance(timeout, (int, float)):
         raise TypeError("timeout must be a number of seconds, or None")
+    if timeout != timeout:  # NaN, which no deadline ever passes
+        raise ValueError("timeout must be a number of seconds, not nan")
     if timeout < 0:
         raise ValueError("timeout must be 0 or more seconds, or None")
     return timeout

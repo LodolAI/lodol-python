@@ -38,6 +38,9 @@ Lodol's developer API now names things the same way everywhere, and the SDK foll
 
 ### Fixed
 
+- **NaN and infinity are refused before anything is sent.** An input, Value or row holding `float("nan")` or `float("inf")` went out as `NaN` or `Infinity`, which isn't JSON. `workflows.run` now raises `TypeError` naming the input, as for any other value that can't be sent, and nothing runs.
+- **A retry waiting on an earlier attempt can't ask forever.** When Lodol answered that it was still working on the first attempt with a `Retry-After` of 0, or a date already past, the client asked again at once, without end, since its five-minute limit added up only the pauses. It now pauses at least half a second between asks, and gives up after five minutes as documented.
+- **A wait's `timeout` of `nan` is refused**, as the client's already was. No deadline ever passed it, so `runs.wait`, `approvals.wait_for` and `wait=True` waited forever.
 - **A pickled error no longer carries the API key.** An API error kept the HTTP response, whose request held the `Authorization` header, so a task queue that stores a failed task's exception stored the key. A pickled error's `response` now comes without its request; its status, headers and body are kept.
 - **`workflows.next_runs` is soonest first** when a workflow's schedules are in different time zones. Lodol sorted the times as text, so `09:00-05:00` came before `13:00+00:00`.
 - **A Value that holds nothing has `type` `None`**, as documented, not `"null"`.
