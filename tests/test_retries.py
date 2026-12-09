@@ -470,6 +470,28 @@ def test_waiting_for_an_earlier_attempt_doesnt_use_up_retries(
     assert len(keys) == 1
 
 
+@pytest.mark.parametrize("retry_after", ["0", "Wed, 21 Oct 2015 07:28:00 GMT"])
+def test_an_earlier_attempt_asking_again_at_once_still_gives_up(
+    client: Lodol, api: FakeAPI, clock: FakeClock, retry_after: str
+) -> None:
+    """A Retry-After of 0, or a date already past, is still a pause: without
+    one the five minutes never add up and the client asks forever."""
+    in_flight = respond(
+        409,
+        {"error": "A request with this Idempotency-Key is currently being processed."},
+        {"Retry-After": retry_after},
+    )
+    pauses = int(300 / _transport.constants.IN_FLIGHT_MIN_PAUSE)
+    api.queue(httpx2.ReadTimeout("slow"), *[in_flight] * (pauses + 1))
+
+    with pytest.raises(ConflictError, match="still working on an earlier attempt"):
+        client.workflows.run("665f")
+
+    in_flight_pauses = clock.sleeps[1:]
+    assert min(in_flight_pauses) == _transport.constants.IN_FLIGHT_MIN_PAUSE
+    assert sum(in_flight_pauses) <= 300
+
+
 def test_an_earlier_attempt_still_in_flight_after_five_minutes(
     client: Lodol, api: FakeAPI, clock: FakeClock
 ) -> None:

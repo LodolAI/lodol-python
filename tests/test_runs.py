@@ -874,6 +874,7 @@ def test_a_retry_timeout_needs_wait(client: Lodol, api: FakeAPI) -> None:
     ("options", "complaint"),
     [
         ({"wait": True, "timeout": -1}, "timeout must be 0 or more"),
+        ({"wait": True, "timeout": float("nan")}, "not nan"),
         ({"idempotency_key": " "}, "idempotency_key is empty"),
     ],
 )
@@ -1189,3 +1190,13 @@ def test_a_run_that_finishes_at_the_deadline_comes_back_without_steps(
     assert run.succeeded and run.steps is None
     assert len(api.requests) == 2
     assert "no time left before the wait's deadline" in caplog.text
+
+
+def test_a_wait_refuses_a_timeout_of_nan(client: Lodol, api: FakeAPI) -> None:
+    """No deadline is ever past nan, so it would wait forever."""
+    with pytest.raises(
+        ValueError, match="timeout must be a number of seconds, not nan"
+    ):
+        client.runs.wait("683b", timeout=float("nan"))
+
+    assert api.requests == []
