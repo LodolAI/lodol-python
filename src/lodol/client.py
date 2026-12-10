@@ -236,8 +236,19 @@ def _raw_request(
 
 def _query_value(value: Any) -> str | list[str]:
     if isinstance(value, (list, tuple)):
-        # A list repeats the parameter: ?id=a&id=b.
-        return [str(_query_value(item)) for item in value]
+        # A list repeats the parameter: ?id=a&id=b. A None in it is left
+        # out, as a parameter that is None is.
+        return [_query_item(item) for item in value if item is not None]
+    return _query_item(value)
+
+
+def _query_item(value: Any) -> str:
+    if isinstance(value, (list, tuple, set, frozenset, Mapping)):
+        # Its Python repr would be sent, which Lodol can't read.
+        raise TypeError(
+            f"A query parameter can't be a {type(value).__name__}: give text, a "
+            "number, true/false, a date, or a list of those"
+        )
     if isinstance(value, bool):
         return "true" if value else "false"
     if isinstance(value, (dt.datetime, dt.date, dt.time)):

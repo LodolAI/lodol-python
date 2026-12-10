@@ -38,6 +38,10 @@ Lodol's developer API now names things the same way everywhere, and the SDK foll
 
 ### Fixed
 
+- **A list never skips items.** A page holding more than was asked for was cut to size, but the next page started after the whole of it, so the items past the cut were never given. They are now, and `limit=` still stops at its number.
+- **An id of `.` or `..` stays an id.** Sent as it was, it was read as part of the address, so `connections.test("..")` reached `/test` and `folders.get(".")` the list of folders. It is now encoded, and Lodol answers that there is no such thing.
+- **`folders.move(workflows=...)` takes the workflows a folder lists**, the `FolderItem`s that `folders.get` and `folders.move` return, as `folders=` already took its folders.
+- **`lodol.request` leaves out a `None` in a list of query values**, as it does a parameter that is `None`, rather than sending the text `None`. A dict, set or list inside a list raises `TypeError` instead of going out as its Python repr.
 - **NaN and infinity are refused before anything is sent.** An input, Value or row holding `float("nan")` or `float("inf")` went out as `NaN` or `Infinity`, which isn't JSON. `workflows.run` now raises `TypeError` naming the input, as for any other value that can't be sent, and nothing runs.
 - **A retry waiting on an earlier attempt can't ask forever.** When Lodol answered that it was still working on the first attempt with a `Retry-After` of 0, or a date already past, the client asked again at once, without end, since its five-minute limit added up only the pauses. It now pauses at least half a second between asks, and gives up after five minutes as documented.
 - **A wait's `timeout` of `nan` is refused**, as the client's already was. No deadline ever passed it, so `runs.wait`, `approvals.wait_for` and `wait=True` waited forever.

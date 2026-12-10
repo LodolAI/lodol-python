@@ -8,7 +8,7 @@ import httpx2
 import pytest
 
 import lodol
-from lodol import ConfigurationError, Lodol, LodolError
+from lodol import ConfigurationError, Lodol, LodolError, NotFoundError
 from lodol.constants import USER_AGENT
 from tests.conftest import API, FakeAPI, respond
 
@@ -233,3 +233,37 @@ def test_request_sends_dates_and_times_as_iso_8601(client: Lodol, api: FakeAPI) 
     )
 
     assert api.sent()[2] == {"from": "2026-05-01T09:30:00+00:00", "to": "2026-06-01"}
+
+
+@pytest.mark.parametrize(
+    ("ident", "path"), [(".", "/runs/%2E"), ("..", "/runs/%2E%2E")]
+)
+def test_a_dot_id_stays_in_the_path(
+    client: Lodol, api: FakeAPI, ident: str, path: str
+) -> None:
+    """Left as it is, "." or ".." would be read as a path's dot-segment and
+    the request would reach another endpoint."""
+    api.queue(respond(404, {"error": "Run not found"}))
+
+    with pytest.raises(NotFoundError):
+        client.runs.get(ident)
+
+    assert str(api.requests[0].url).split("?")[0].endswith(path)
+
+
+def test_request_leaves_out_a_none_in_a_list(client: Lodol, api: FakeAPI) -> None:
+    api.queue(respond(200, {}))
+
+    client.request("GET", "/runs", params={"status": ["failed", None]})
+
+    assert str(api.requests[0].url).endswith("/runs?status=failed")
+
+
+@pytest.mark.parametrize("value", [{"a": 1}, [["x"]], ["a", {"b": 2}], {"x"}])
+def test_request_refuses_a_parameter_it_would_send_as_a_repr(
+    client: Lodol, api: FakeAPI, value: object
+) -> None:
+    with pytest.raises(TypeError, match="A query parameter can't be"):
+        client.request("GET", "/runs", params={"q": value})
+
+    assert not api.requests

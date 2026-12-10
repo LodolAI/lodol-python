@@ -217,3 +217,15 @@ def test_a_call_is_checked_before_anything_is_sent(
         call(client)
 
     assert api.requests == []
+
+
+def test_move_takes_the_workflows_a_folder_lists(client: Lodol, api: FakeAPI) -> None:
+    api.queue(respond(200, {"moved": [], "folder_id": "6b10"}))
+    workflow = FolderItem.from_api({"id": "665f", "name": "Report"}, "workflow")
+    folder = FolderItem.from_api({"id": "6b11", "name": "Paid"}, "folder")
+
+    client.folders.move("6b10", workflows=[workflow])
+
+    assert api.body(0)["items"] == [{"type": "workflow", "id": "665f"}]
+    with pytest.raises(ValueError, match="'Paid' is a folder, not a workflow"):
+        client.folders.move("6b10", workflows=[folder])

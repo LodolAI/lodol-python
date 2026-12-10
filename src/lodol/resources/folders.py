@@ -82,7 +82,7 @@ class Folders:
         self,
         to: FolderRef | None,
         *,
-        workflows: Sequence[WorkflowRef] = (),
+        workflows: Sequence[WorkflowRef | FolderItem] = (),
         folders: Sequence[FolderRef] = (),
         documents: Sequence[str] = (),
         websites: Sequence[str] = (),
@@ -157,7 +157,7 @@ class AsyncFolders:
         self,
         to: FolderRef | None,
         *,
-        workflows: Sequence[WorkflowRef] = (),
+        workflows: Sequence[WorkflowRef | FolderItem] = (),
         folders: Sequence[FolderRef] = (),
         documents: Sequence[str] = (),
         websites: Sequence[str] = (),
@@ -192,6 +192,16 @@ def _folder_id(folder: FolderRef) -> str:
     if isinstance(folder, FolderItem) and folder.type != "folder":
         raise ValueError(f"{folder.name!r} is a {folder.type}, not a folder")
     return object_id(folder, (Folder, FolderItem), "folder")
+
+
+def _moved_workflow_id(workflow: WorkflowRef | FolderItem) -> str:
+    """A workflow to move: its id, the Workflow, or the FolderItem a folder
+    listed it as."""
+    if isinstance(workflow, FolderItem):
+        if workflow.type != "workflow":
+            raise ValueError(f"{workflow.name!r} is a {workflow.type}, not a workflow")
+        return object_id(workflow, FolderItem, "workflow")
+    return _workflow_id(workflow)
 
 
 def _path(folder: FolderRef, *rest: str) -> str:
@@ -234,7 +244,7 @@ def _rename_request(folder: FolderRef, name: str) -> APIRequest:
 
 def _move_request(
     to: FolderRef | None,
-    workflows: Sequence[WorkflowRef],
+    workflows: Sequence[WorkflowRef | FolderItem],
     folders: Sequence[FolderRef],
     documents: Sequence[str] = (),
     websites: Sequence[str] = (),
@@ -248,7 +258,7 @@ def _move_request(
     for name, given in given_lists:
         if isinstance(given, str) or not isinstance(given, (list, tuple)):
             raise TypeError(f"{name} must be a list, not {type(given).__name__}")
-    items = [{"type": "workflow", "id": _workflow_id(w)} for w in workflows]
+    items = [{"type": "workflow", "id": _moved_workflow_id(w)} for w in workflows]
     items += [{"type": "folder", "id": _folder_id(f)} for f in folders]
     for kind, ids in (("document", documents), ("website", websites)):
         for ident in ids:

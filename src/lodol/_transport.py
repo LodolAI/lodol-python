@@ -187,7 +187,11 @@ def idempotency_key_header(key: object) -> str:
 
 
 def path_id(value: str) -> str:
-    return quote(value, safe="")
+    """An id as one segment of a path. An id of "." or ".." is encoded too:
+    left as it is, it would be read as "this" or "the parent" path, and the
+    request would reach another endpoint."""
+    encoded = quote(value, safe="")
+    return {".": "%2E", "..": "%2E%2E"}.get(encoded, encoded)
 
 
 def encode_json(value: Any) -> bytes:
