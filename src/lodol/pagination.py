@@ -49,10 +49,13 @@ class Paginator(Generic[T]):
         while remaining is None or remaining > 0:
             size = _page_size(remaining)
             items, next_cursor = self._fetch_page(cursor, size)
-            for item in items[:size]:
+            # A page holding more than was asked for is still all yielded:
+            # the cursor moves past every item on it.
+            page = items if remaining is None else items[:remaining]
+            for item in page:
                 yield item
             if remaining is not None:
-                remaining -= len(items)
+                remaining -= len(page)
             # Only the cursor says whether there is more: an empty page
             # with one is a page of things the key can't see.
             if next_cursor is None:
@@ -86,10 +89,13 @@ class AsyncPaginator(Generic[T]):
         while remaining is None or remaining > 0:
             size = _page_size(remaining)
             items, next_cursor = await self._fetch_page(cursor, size)
-            for item in items[:size]:
+            # A page holding more than was asked for is still all yielded:
+            # the cursor moves past every item on it.
+            page = items if remaining is None else items[:remaining]
+            for item in page:
                 yield item
             if remaining is not None:
-                remaining -= len(items)
+                remaining -= len(page)
             # Only the cursor says whether there is more: an empty page
             # with one is a page of things the key can't see.
             if next_cursor is None:

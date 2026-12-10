@@ -1152,18 +1152,35 @@ def test_wait_says_what_a_stopping_run_is_doing(
 # ── Paging, defensively ──────────────────────────────────────────────────
 
 
-def test_a_page_longer_than_asked_for_is_cut_to_size(
+def test_a_page_longer_than_asked_for_loses_nothing(
     client: Lodol, api: FakeAPI
 ) -> None:
+    """The next page starts after the whole of this one, so every run on it
+    is given, not only as many as were asked for."""
     api.queue(
         respond(200, runs_page(*[f"r{i}" for i in range(150)], next_cursor="c1")),
-        respond(200, runs_page()),
+        respond(200, runs_page("r150")),
     )
 
     ids = [run.id for run in client.runs.list()]
 
-    assert ids == [f"r{i}" for i in range(100)]
+    assert ids == [f"r{i}" for i in range(151)]
     assert api.sent(1)[2]["cursor"] == "c1"
+
+
+def test_a_page_longer_than_asked_for_still_keeps_to_the_limit(
+    client: Lodol, api: FakeAPI
+) -> None:
+    api.queue(
+        respond(200, runs_page(*[f"r{i}" for i in range(3)], next_cursor="c1")),
+        respond(200, runs_page(*[f"s{i}" for i in range(5)], next_cursor="c2")),
+    )
+
+    ids = [run.id for run in client.runs.list(limit=5)]
+
+    assert ids == ["r0", "r1", "r2", "s0", "s1"]
+    assert api.sent(1)[2]["limit"] == "2"
+    assert len(api.requests) == 2
 
 
 def test_a_page_that_repeats_is_refused(client: Lodol, api: FakeAPI) -> None:
