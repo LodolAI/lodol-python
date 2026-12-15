@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 import datetime as dt
-from typing import Any, Mapping
+import enum
+from typing import Any, Iterable, Mapping
 
 import httpx2
 
@@ -235,15 +236,26 @@ def _raw_request(
 
 
 def _query_value(value: Any) -> str | list[str]:
-    if isinstance(value, (list, tuple)):
+    if _is_query_list(value):
         # A list repeats the parameter: ?id=a&id=b. A None in it is left
-        # out, as a parameter that is None is.
+        # out, as a parameter that is None is. Any other collection (a
+        # generator, a dict's keys) counts as a list: its repr would be sent,
+        # which Lodol can't read.
         return [_query_item(item) for item in value if item is not None]
     return _query_item(value)
 
 
+def _is_query_list(value: Any) -> bool:
+    # Not a set: it has no order, so the same call could be sent differently.
+    return isinstance(value, Iterable) and not isinstance(
+        value, (str, bytes, bytearray, memoryview, Mapping, set, frozenset)
+    )
+
+
 def _query_item(value: Any) -> str:
-    if isinstance(value, (list, tuple, set, frozenset, Mapping)):
+    if _is_query_list(value) or isinstance(
+        value, (Mapping, set, frozenset, bytes, bytearray, memoryview)
+    ):
         # Its Python repr would be sent, which Lodol can't read.
         raise TypeError(
             f"A query parameter can't be a {type(value).__name__}: give text, a "
@@ -255,4 +267,8 @@ def _query_item(value: Any) -> str:
         # As ISO 8601, the way the SDK sends them everywhere else: str() puts
         # a space between a datetime's date and time.
         return value.isoformat()
+    if isinstance(value, enum.Enum):
+        # Its value, as RunStatus.FAILED sends "failed": str() of an enum
+        # can give its name ("Color.RED").
+        return _query_item(value.value)
     return str(value)
