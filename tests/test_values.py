@@ -72,6 +72,13 @@ def test_rows(client: Lodol, api: FakeAPI) -> None:
     assert api.sent(1)[2] == {"limit": "100", "cursor": "2"}
 
 
+def test_a_table_needs_a_column(client: Lodol, api: FakeAPI) -> None:
+    with pytest.raises(ValueError, match="columns is empty"):
+        client.values.create("prices", columns=[])
+
+    assert not api.requests
+
+
 def test_create(client: Lodol, api: FakeAPI) -> None:
     api.queue(respond(201, COUNT), respond(201, {**TABLE, "row_count": 0}))
 

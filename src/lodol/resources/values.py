@@ -387,6 +387,8 @@ def _create_request(
             )
         if isinstance(columns, str) or not isinstance(columns, (list, tuple)):
             raise TypeError("columns must be a list of column names")
+        if not columns:
+            raise ValueError("columns is empty: a table needs at least one column")
         body["columns"] = [text(column, "Each column") for column in columns]
     elif value is None:
         raise ValueError("Give the value it holds, or columns to start a table")
