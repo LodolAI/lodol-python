@@ -38,6 +38,11 @@ Lodol's developer API now names things the same way everywhere, and the SDK foll
 
 ### Fixed
 
+- **`lodol.request` never sends a Python repr as a query value.** A generator or a dict's keys went out as `<generator object …>` or `dict_keys([...])`, and `bytes` as `b'…'`; on `/runs` Lodol ignores a status it can't read and listed every run. Any collection now repeats the parameter, as a list does, an enum is sent by its value, and `bytes` raise `TypeError`.
+- **`LODOL_LOG` writes each line once** in an app that sets up logging of its own (`logging.basicConfig`, Django, uvicorn), not once from each handler.
+- **`folders.move` takes documents and websites as `folders.get` lists them**, `FolderItem`s, as it takes workflows.
+- **`values.create(name, columns=[])` raises `ValueError`** before anything is sent, rather than Lodol's general validation error.
+- The README no longer says `values.get` gives a Value's workflows in full: it names up to 50, so a `values.update` built from `workflow_ids` would drop the rest. Nor that any key up to 256 characters works: the limit counts a key as it is sent, percent-encoded.
 - **A list never skips items.** A page holding more than was asked for was cut to size, but the next page started after the whole of it, so the items past the cut were never given. They are now, and `limit=` still stops at its number.
 - **An id of `.` or `..` stays an id.** Sent as it was, it was read as part of the address, so `connections.test("..")` reached `/test` and `folders.get(".")` the list of folders. It is now encoded, and Lodol answers that there is no such thing.
 - **`folders.move(workflows=...)` takes the workflows a folder lists**, the `FolderItem`s that `folders.get` and `folders.move` return, as `folders=` already took its folders.
