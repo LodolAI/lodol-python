@@ -188,6 +188,22 @@ def test_lodol_log_turns_on_logging(level: str) -> None:
     assert "lodol INFO hello" in done.stderr
 
 
+def test_lodol_log_writes_each_line_once_beside_the_apps_own_logging() -> None:
+    script = (
+        "import logging; logging.basicConfig(format='app %(message)s'); "
+        "import lodol; logging.getLogger('lodol').info('hello')"
+    )
+    done = subprocess.run(
+        [sys.executable, "-c", script],
+        env={"LODOL_LOG": "info", "PATH": ""},
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+
+    assert done.stderr.count("hello") == 1
+
+
 def test_errors_cross_process_boundaries() -> None:
     """Pickled, as multiprocessing, concurrent.futures and task queues do."""
     response = httpx2.Response(
