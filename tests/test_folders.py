@@ -108,6 +108,23 @@ def test_move_documents_and_websites(client: Lodol, api: FakeAPI) -> None:
     }
 
 
+def test_move_documents_and_websites_as_a_folder_lists_them(
+    client: Lodol, api: FakeAPI
+) -> None:
+    api.queue(respond(200, {"moved": [], "folder_id": "6b10"}))
+    document = FolderItem(type="document", id="d1", name="Notes")
+    website = FolderItem(type="website", id="w1", name="Shop")
+
+    client.folders.move(None, documents=[document], websites=[website])
+
+    assert api.body(0)["items"] == [
+        {"type": "document", "id": "d1"},
+        {"type": "website", "id": "w1"},
+    ]
+    with pytest.raises(ValueError, match="is a website, not a document"):
+        client.folders.move(None, documents=[website])
+
+
 def test_a_website_in_the_trash_is_restored_in_lodol(
     client: Lodol, api: FakeAPI
 ) -> None:

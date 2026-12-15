@@ -3,12 +3,13 @@
 from __future__ import annotations
 
 import datetime as dt
+import enum
 
 import httpx2
 import pytest
 
 import lodol
-from lodol import ConfigurationError, Lodol, LodolError, NotFoundError
+from lodol import ConfigurationError, Lodol, LodolError, NotFoundError, RunStatus
 from lodol.constants import USER_AGENT
 from tests.conftest import API, FakeAPI, respond
 
@@ -259,7 +260,34 @@ def test_request_leaves_out_a_none_in_a_list(client: Lodol, api: FakeAPI) -> Non
     assert str(api.requests[0].url).endswith("/runs?status=failed")
 
 
-@pytest.mark.parametrize("value", [{"a": 1}, [["x"]], ["a", {"b": 2}], {"x"}])
+def test_request_repeats_a_parameter_for_any_collection(
+    client: Lodol, api: FakeAPI
+) -> None:
+    """A generator or a dict's keys is a list of values, not a repr."""
+    api.queue(respond(200, {}), respond(200, {}))
+
+    client.request("GET", "/runs", params={"status": {"failed": 1}.keys()})
+    client.request("GET", "/runs", params={"status": (s for s in ["a", "b"])})
+
+    assert str(api.requests[0].url).endswith("/runs?status=failed")
+    assert str(api.requests[1].url).endswith("/runs?status=a&status=b")
+
+
+def test_request_sends_an_enum_by_its_value(client: Lodol, api: FakeAPI) -> None:
+    class Color(enum.Enum):
+        RED = "red"
+
+    api.queue(respond(200, {}))
+
+    client.request("GET", "/runs", params={"c": Color.RED, "s": [RunStatus.FAILED]})
+
+    assert str(api.requests[0].url).endswith("/runs?c=red&s=failed")
+
+
+@pytest.mark.parametrize(
+    "value",
+    [{"a": 1}, [["x"]], ["a", {"b": 2}], {"x"}, b"acme", [b"a"], [(x for x in "a")]],
+)
 def test_request_refuses_a_parameter_it_would_send_as_a_repr(
     client: Lodol, api: FakeAPI, value: object
 ) -> None:

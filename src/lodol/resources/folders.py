@@ -84,10 +84,11 @@ class Folders:
         *,
         workflows: Sequence[WorkflowRef | FolderItem] = (),
         folders: Sequence[FolderRef] = (),
-        documents: Sequence[str] = (),
-        websites: Sequence[str] = (),
+        documents: Sequence[str | FolderItem] = (),
+        websites: Sequence[str | FolderItem] = (),
     ) -> Moved:
-        """Move workflows, folders, documents and websites (by id) into the
+        """Move workflows, folders, documents and websites (by id, or as
+        ``folders.get`` lists them) into the
         folder ``to``, or, with ``to=None``, out of their folders to the top
         level. Returns what moved. A retried request never moves them
         twice."""
@@ -159,10 +160,11 @@ class AsyncFolders:
         *,
         workflows: Sequence[WorkflowRef | FolderItem] = (),
         folders: Sequence[FolderRef] = (),
-        documents: Sequence[str] = (),
-        websites: Sequence[str] = (),
+        documents: Sequence[str | FolderItem] = (),
+        websites: Sequence[str | FolderItem] = (),
     ) -> Moved:
-        """Move workflows, folders, documents and websites (by id) into the
+        """Move workflows, folders, documents and websites (by id, or as
+        ``folders.get`` lists them) into the
         folder ``to``, or, with ``to=None``, out of their folders to the top
         level. Returns what moved. A retried request never moves them
         twice."""
@@ -202,6 +204,18 @@ def _moved_workflow_id(workflow: WorkflowRef | FolderItem) -> str:
             raise ValueError(f"{workflow.name!r} is a {workflow.type}, not a workflow")
         return object_id(workflow, FolderItem, "workflow")
     return _workflow_id(workflow)
+
+
+def _moved_item_id(item: str | FolderItem, kind: str) -> str:
+    """A document or website to move: its id, or the FolderItem a folder
+    listed it as."""
+    if isinstance(item, FolderItem):
+        if item.type != kind:
+            raise ValueError(f"{item.name!r} is a {item.type}, not a {kind}")
+        return object_id(item, FolderItem, kind)
+    if not isinstance(item, str) or not item.strip():
+        raise TypeError(f"Each {kind} must be its id, as text, or a FolderItem")
+    return item.strip()
 
 
 def _path(folder: FolderRef, *rest: str) -> str:
@@ -246,8 +260,8 @@ def _move_request(
     to: FolderRef | None,
     workflows: Sequence[WorkflowRef | FolderItem],
     folders: Sequence[FolderRef],
-    documents: Sequence[str] = (),
-    websites: Sequence[str] = (),
+    documents: Sequence[str | FolderItem] = (),
+    websites: Sequence[str | FolderItem] = (),
 ) -> APIRequest:
     given_lists = (
         ("workflows", workflows),
@@ -261,10 +275,8 @@ def _move_request(
     items = [{"type": "workflow", "id": _moved_workflow_id(w)} for w in workflows]
     items += [{"type": "folder", "id": _folder_id(f)} for f in folders]
     for kind, ids in (("document", documents), ("website", websites)):
-        for ident in ids:
-            if not isinstance(ident, str) or not ident.strip():
-                raise TypeError(f"Each {kind} must be its id, as text")
-            items.append({"type": kind, "id": ident.strip()})
+        for given_item in ids:
+            items.append({"type": kind, "id": _moved_item_id(given_item, kind)})
     if not items:
         raise ValueError(
             "Nothing to move: give workflows, folders, documents or websites"
