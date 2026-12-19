@@ -87,11 +87,12 @@ class Folders:
         documents: Sequence[str | FolderItem] = (),
         websites: Sequence[str | FolderItem] = (),
     ) -> Moved:
-        """Move workflows, folders, documents and websites (by id, or as
-        ``folders.get`` lists them) into the
-        folder ``to``, or, with ``to=None``, out of their folders to the top
-        level. Returns what moved. A retried request never moves them
-        twice."""
+        """Move workflows, folders, documents and websites into the folder
+        ``to``, or, with ``to=None``, out of their folders to the top level.
+        Each is given by id, or as a ``FolderItem`` that ``folders.move``
+        returned; workflows and folders also as ``folders.get`` lists them
+        (it doesn't list documents or websites). Returns what moved. A
+        retried request never moves them twice."""
         response = self._client._send(
             _move_request(to, workflows, folders, documents, websites)
         )
@@ -163,11 +164,12 @@ class AsyncFolders:
         documents: Sequence[str | FolderItem] = (),
         websites: Sequence[str | FolderItem] = (),
     ) -> Moved:
-        """Move workflows, folders, documents and websites (by id, or as
-        ``folders.get`` lists them) into the
-        folder ``to``, or, with ``to=None``, out of their folders to the top
-        level. Returns what moved. A retried request never moves them
-        twice."""
+        """Move workflows, folders, documents and websites into the folder
+        ``to``, or, with ``to=None``, out of their folders to the top level.
+        Each is given by id, or as a ``FolderItem`` that ``folders.move``
+        returned; workflows and folders also as ``folders.get`` lists them
+        (it doesn't list documents or websites). Returns what moved. A
+        retried request never moves them twice."""
         response = await self._client._send(
             _move_request(to, workflows, folders, documents, websites)
         )

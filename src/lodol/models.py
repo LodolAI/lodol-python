@@ -465,7 +465,8 @@ class Decision:
     answer sent through the API, or ``"Lodol"`` when a time limit decided."""
     decided_at: dt.datetime | None = None
     via: str | None = None
-    """``"app"``, ``"email"``, ``"api"`` or ``"timeout"``."""
+    """``"app"``, ``"email"``, ``"api"``, ``"teams"`` (a card in Microsoft
+    Teams), ``"ai_app"`` (an AI app connected to Lodol) or ``"timeout"``."""
 
     @classmethod
     def from_api(cls, data: Mapping[str, Any]) -> Decision:

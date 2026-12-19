@@ -117,7 +117,14 @@ class RateLimit:
     """Requests a minute."""
     remaining: int
     reset: float
-    """Seconds until the allowance starts again."""
+    """Seconds until the allowance starts again, as of ``at``."""
+    at: float = 0.0
+    """When the response said so, by ``monotonic()``."""
+
+    def resets_in(self) -> float:
+        """Seconds until the allowance starts again, from now: the response
+        may be long past."""
+        return max(0.0, self.reset - (monotonic() - self.at))
 
 
 def parse_rate_limit(headers: httpx2.Headers) -> RateLimit | None:
@@ -129,7 +136,12 @@ def parse_rate_limit(headers: httpx2.Headers) -> RateLimit | None:
         return None
     if limit <= 0:
         return None
-    return RateLimit(limit=limit, remaining=max(0, remaining), reset=max(0.0, reset))
+    return RateLimit(
+        limit=limit,
+        remaining=max(0, remaining),
+        reset=max(0.0, reset),
+        at=monotonic(),
+    )
 
 
 def new_idempotency_key(action: str) -> str:
@@ -275,7 +287,20 @@ def resolve_api_key(api_key: str | None) -> str:
             "then set the LODOL_API_KEY environment variable or pass "
             "api_key=... to the client."
         )
+    if not _API_KEY_CHARACTERS.fullmatch(key):
+        # Never the key itself: the message ends up in logs. Sent as it was,
+        # a line break or a curly quote in it failed in httpx with the whole
+        # header, key and all, in the error's text.
+        raise ConfigurationError(
+            "The Lodol API key has a space, line break, quote or other "
+            "character no key has: copy it again from Lodol under "
+            "Settings > API Keys"
+        )
     return key
+
+
+# Printable ASCII with no space, as every key Lodol makes is.
+_API_KEY_CHARACTERS = re.compile(r"[\x21-\x7e]+")
 
 
 def resolve_base_url(base_url: str | None) -> str:
@@ -332,6 +357,9 @@ def check_timeout(timeout: float) -> float:
         raise ConfigurationError("timeout must be a number of seconds")
     if not timeout > 0 or math.isnan(timeout):
         raise ConfigurationError("timeout must be greater than 0")
+    if math.isinf(timeout):
+        # httpx can't wait that long: a sync request raised OverflowError.
+        raise ConfigurationError("timeout must be a finite number of seconds")
     return float(timeout)
 
 
@@ -422,8 +450,11 @@ def in_flight_delay(response: httpx2.Response, request: APIRequest) -> float | N
 def backoff(retries_taken: int) -> float:
     """Exponential backoff with jitter, so many clients that failed together
     don't all come back at the same moment."""
+    # The exponent is capped before it's raised: 2.0 ** 1024 overflows, for
+    # a client given a very large max_retries.
     delay = min(
-        constants.INITIAL_RETRY_DELAY * 2.0**retries_taken, constants.MAX_RETRY_DELAY
+        constants.INITIAL_RETRY_DELAY * 2.0 ** min(retries_taken, 32),
+        constants.MAX_RETRY_DELAY,
     )
     return delay * (1 - 0.25 * random.random())
 
@@ -701,6 +732,14 @@ class BaseClient:
             self._rate_limit = rate_limit
 
 
+def _ssl_context() -> ssl.SSLContext:
+    # Certificates from SSL_CERT_FILE and SSL_CERT_DIR are trusted even when
+    # the environment's proxies aren't: trust_env=False alone turns both off,
+    # so Lodol Local over https with a certificate of its own couldn't be
+    # reached however they were set.
+    return httpx2.create_ssl_context(trust_env=True)
+
+
 class SyncAPIClient(BaseClient):
     def __init__(
         self,
@@ -720,7 +759,9 @@ class SyncAPIClient(BaseClient):
             )
         self._owns_http_client = http_client is None
         self._http_client = http_client or httpx2.Client(
-            timeout=self._timeouts, trust_env=self._trusts_environment
+            timeout=self._timeouts,
+            trust_env=self._trusts_environment,
+            verify=_ssl_context(),
         )
 
     def close(self) -> None:
@@ -808,7 +849,9 @@ class AsyncAPIClient(BaseClient):
             )
         self._owns_http_client = http_client is None
         self._http_client = http_client or httpx2.AsyncClient(
-            timeout=self._timeouts, trust_env=self._trusts_environment
+            timeout=self._timeouts,
+            trust_env=self._trusts_environment,
+            verify=_ssl_context(),
         )
 
     async def close(self) -> None:

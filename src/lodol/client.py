@@ -5,6 +5,7 @@ from __future__ import annotations
 import datetime as dt
 import enum
 from typing import Any, Iterable, Mapping
+from urllib.parse import parse_qsl
 
 import httpx2
 
@@ -219,12 +220,23 @@ def _raw_request(
     json: Any,
     idempotency_key: str | None,
 ) -> APIRequest:
-    query = None
+    query: dict[str, str | list[str]] | None = None
     if params is not None:
+        # httpx replaces a query written in the path with params rather than
+        # adding to them, so "/runs?status=failed" with params={"limit": 5}
+        # listed every run. The path's own parameters are kept; one params
+        # names too is replaced by params'.
+        path, _, written = path.partition("?")
+        in_path: dict[str, list[str]] = {}
+        for key, value in parse_qsl(written, keep_blank_values=True):
+            in_path.setdefault(key, []).append(value)
         query = {
-            key: _query_value(value)
-            for key, value in params.items()
-            if value is not None
+            **in_path,
+            **{
+                key: _query_value(value)
+                for key, value in params.items()
+                if value is not None
+            },
         }
     return APIRequest(
         method.upper(),

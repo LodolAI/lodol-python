@@ -106,6 +106,25 @@ def test_create(client: Lodol, api: FakeAPI) -> None:
     assert count.value == 3 and table.row_count == 0
 
 
+def test_create_one_that_holds_nothing(client: Lodol, api: FakeAPI) -> None:
+    """None is a value it can hold, not the value left out."""
+    api.queue(respond(201, {**COUNT, "value": None, "type": "null"}))
+
+    empty = client.values.create("count", None)
+
+    assert api.body(0)["value"] is None
+    assert empty.value is None and empty.type is None
+
+
+def test_create_needs_a_value_or_columns(client: Lodol, api: FakeAPI) -> None:
+    with pytest.raises(ValueError, match="Give the value it holds"):
+        client.values.create("count")
+    with pytest.raises(ValueError, match="not both"):
+        client.values.create("count", None, columns=["a"])
+
+    assert not api.requests
+
+
 def test_set_update_and_delete(client: Lodol, api: FakeAPI) -> None:
     api.queue(
         respond(200, {**COUNT, "value": 4}),

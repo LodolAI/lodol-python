@@ -329,6 +329,11 @@ def test_backoff_doubles_up_to_a_cap_with_jitter(attempt: int) -> None:
         assert 0.75 * ceiling <= _transport.backoff(attempt) <= ceiling
 
 
+def test_backoff_stays_at_its_cap_however_many_retries() -> None:
+    """2.0 ** 1024 overflows, for a client given a very large max_retries."""
+    assert _transport.backoff(5000) <= constants.MAX_RETRY_DELAY
+
+
 def test_error_responses_carry_the_servers_message_and_code(
     client: Lodol, api: FakeAPI
 ) -> None:
@@ -668,7 +673,9 @@ def test_an_idempotency_key_with_spaces_at_its_ends_can_be_sent(
     assert unquote(header) == key
 
 
-def test_notes_the_workspaces_request_allowance(client: Lodol, api: FakeAPI) -> None:
+def test_notes_the_workspaces_request_allowance(
+    client: Lodol, api: FakeAPI, clock: FakeClock
+) -> None:
     api.queue(
         respond(
             200,
@@ -683,7 +690,11 @@ def test_notes_the_workspaces_request_allowance(client: Lodol, api: FakeAPI) -> 
 
     list(client.workflows.list())
 
-    assert client._rate_limit == _transport.RateLimit(limit=5, remaining=3, reset=41.0)
+    assert client._rate_limit == _transport.RateLimit(
+        limit=5, remaining=3, reset=41.0, at=clock.now
+    )
+    clock.now += 30
+    assert client._rate_limit.resets_in() == 11.0
 
 
 @pytest.mark.parametrize(

@@ -23,6 +23,17 @@ from lodol.pagination import AsyncPaginator, Paginator, check_limit
 from lodol.resources._common import list_request, object_id, parse_page, text
 from lodol.resources.workflows import WorkflowRef, _workflow_id
 
+
+class _NotGiven:
+    """``value`` left out, which ``None`` can't mean: a Value can hold
+    nothing."""
+
+    def __repr__(self) -> str:
+        return "NOT_GIVEN"
+
+
+NOT_GIVEN: Any = _NotGiven()
+
 if TYPE_CHECKING:  # pragma: no cover - only for type hints
     from lodol.client import AsyncLodol, Lodol
 
@@ -82,7 +93,7 @@ class Values:
     def create(
         self,
         name: str,
-        value: Any = None,
+        value: Any = NOT_GIVEN,
         *,
         columns: Sequence[str] | None = None,
         workflows: Workflows = "all",
@@ -92,8 +103,9 @@ class Values:
 
         ``name`` is letters, numbers and underscores, not starting with a
         number, and can't be changed later. Give ``value`` for a single
-        value (text, a number, true or false, a list or a dict), or
-        ``columns`` alone to start an empty table. ``workflows`` is
+        value (text, a number, true or false, a list, a dict, or ``None``
+        for one that holds nothing yet), or ``columns`` alone to start an
+        empty table. ``workflows`` is
         ``"all"`` (every workflow can read it) or the workflows that can.
         ``workflows_can_change`` lets running workflows change it as well as
         read it, such as a counter they add to.
@@ -221,7 +233,7 @@ class AsyncValues:
     async def create(
         self,
         name: str,
-        value: Any = None,
+        value: Any = NOT_GIVEN,
         *,
         columns: Sequence[str] | None = None,
         workflows: Workflows = "all",
@@ -231,8 +243,9 @@ class AsyncValues:
 
         ``name`` is letters, numbers and underscores, not starting with a
         number, and can't be changed later. Give ``value`` for a single
-        value (text, a number, true or false, a list or a dict), or
-        ``columns`` alone to start an empty table. ``workflows`` is
+        value (text, a number, true or false, a list, a dict, or ``None``
+        for one that holds nothing yet), or ``columns`` alone to start an
+        empty table. ``workflows`` is
         ``"all"`` (every workflow can read it) or the workflows that can.
         ``workflows_can_change`` lets running workflows change it as well as
         read it, such as a counter they add to.
@@ -380,7 +393,7 @@ def _create_request(
 ) -> APIRequest:
     body: dict[str, Any] = {"name": text(name, "name"), **_workflows(workflows)}
     if columns is not None:
-        if value is not None:
+        if value is not NOT_GIVEN:
             raise ValueError(
                 "Give value, or columns to start an empty table, not both: "
                 "add a table's rows with values.add_rows"
@@ -390,7 +403,7 @@ def _create_request(
         if not columns:
             raise ValueError("columns is empty: a table needs at least one column")
         body["columns"] = [text(column, "Each column") for column in columns]
-    elif value is None:
+    elif value is NOT_GIVEN:
         raise ValueError("Give the value it holds, or columns to start a table")
     else:
         body["value"] = _content(value, "value")
