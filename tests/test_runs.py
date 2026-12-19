@@ -1118,6 +1118,23 @@ def test_wait_holds_off_while_the_allowance_is_used_up(
     assert clock.sleeps == [37.0]
 
 
+def test_an_allowance_used_up_long_ago_doesnt_hold_off_a_wait(
+    client: Lodol, api: FakeAPI, clock: FakeClock
+) -> None:
+    """The reset is counted from the response that gave it: five minutes
+    later the window has long since started again."""
+    api.queue(
+        respond(200, run_json(status="running"), allowance(5, 0, 50)),
+        respond(200, run_json(status="success"), allowance(5, 4, 60)),
+    )
+    run = client.runs.get("683b")
+    clock.now += 300
+
+    client.runs.wait(run, include_steps=False)
+
+    assert clock.sleeps == [12.0]
+
+
 def test_a_run_just_started_isnt_checked_at_once(
     client: Lodol, api: FakeAPI, clock: FakeClock
 ) -> None:

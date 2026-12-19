@@ -937,6 +937,7 @@ def test_settings(client: Lodol, api: FakeAPI) -> None:
             "whole number",
         ),
         (lambda c: c.workflows.next_runs("665f", count=0), ValueError, "count"),
+        (lambda c: c.workflows.next_runs("665f", count=11), ValueError, "1 to 10"),
         (lambda c: c.workflows.duplicate("665f", name=""), ValueError, "name is empty"),
         (lambda c: c.workflows.restore_version("665f", ""), ValueError, "version id"),
     ],

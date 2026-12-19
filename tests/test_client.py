@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import datetime as dt
 import enum
+import ssl
+from typing import Any
 
 import httpx2
 import pytest
@@ -85,7 +87,7 @@ def test_refuses_an_address_that_isnt_a_url(bad: str) -> None:
         Lodol(api_key="k", base_url=bad)
 
 
-@pytest.mark.parametrize("timeout", [0, -1, "30", True])
+@pytest.mark.parametrize("timeout", [0, -1, "30", True, float("inf")])
 def test_refuses_a_bad_timeout(timeout: object) -> None:
     with pytest.raises(ConfigurationError, match="timeout"):
         Lodol(api_key="k", timeout=timeout)  # type: ignore[arg-type]
@@ -211,6 +213,53 @@ def test_lodol_local_is_reached_directly_never_through_a_proxy(
     # Over HTTPS too, on this machine.
     with Lodol(api_key="k", base_url="https://localhost:3901") as secure:
         assert secure._http_client.trust_env is False
+
+
+def test_lodol_local_trusts_certificates_from_the_environment(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Not trusting the environment's proxies mustn't mean not trusting its
+    certificates: Lodol Local over https with a certificate of its own is
+    reached through SSL_CERT_FILE."""
+    asked: list[bool] = []
+    real = httpx2.create_ssl_context
+
+    def spy(**kwargs: Any) -> ssl.SSLContext:
+        asked.append(kwargs.get("trust_env", True))
+        return real(**kwargs)
+
+    monkeypatch.setattr(httpx2, "create_ssl_context", spy)
+
+    with Lodol(api_key="k", base_url="https://localhost:3901"):
+        pass
+
+    assert asked == [True]
+
+
+@pytest.mark.parametrize(
+    "key", ["lodol_abc\ndef", "\u201clodol_abc\u201d", "lodol abc", "lodol_abc\x00"]
+)
+def test_refuses_a_key_no_key_could_be_without_repeating_it(key: str) -> None:
+    """Sent as it was, httpx failed with the whole header, key and all, in
+    the error's text."""
+    with pytest.raises(ConfigurationError, match="API key") as raised:
+        Lodol(api_key=key)
+
+    assert "abc" not in str(raised.value)
+
+
+def test_request_keeps_a_query_written_in_the_path(client: Lodol, api: FakeAPI) -> None:
+    api.queue(respond(200, {"runs": []}))
+    api.queue(respond(200, {"runs": []}))
+
+    client.request("GET", "/runs?status=failed&status=stopped", params={"limit": 5})
+    assert api.last.url.path.endswith("/runs")
+    assert api.last.url.params.get_list("status") == ["failed", "stopped"]
+    assert api.last.url.params["limit"] == "5"
+
+    # One params names too is params'.
+    client.request("GET", "/runs?status=failed", params={"status": "running"})
+    assert api.last.url.params.get_list("status") == ["running"]
 
 
 def test_request_repeats_a_parameter_given_a_list(client: Lodol, api: FakeAPI) -> None:

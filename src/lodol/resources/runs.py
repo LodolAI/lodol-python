@@ -527,7 +527,9 @@ class Waiting(ABC, Generic[T]):
         if steady:
             delay = max(delay, 60.0 / rate_limit.limit)
         if rate_limit.remaining == 0:
-            delay = max(delay, rate_limit.reset)
+            # Used up as of the response that said so, which may be from
+            # well before this wait: what's left of its window, not all of it.
+            delay = max(delay, rate_limit.resets_in())
         return delay
 
     def _past_deadline_after(self, delay: float) -> bool:

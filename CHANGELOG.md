@@ -40,7 +40,7 @@ Lodol's developer API now names things the same way everywhere, and the SDK foll
 
 - **`lodol.request` never sends a Python repr as a query value.** A generator or a dict's keys went out as `<generator object …>` or `dict_keys([...])`, and `bytes` as `b'…'`; on `/runs` Lodol ignores a status it can't read and listed every run. Any collection now repeats the parameter, as a list does, an enum is sent by its value, and `bytes` raise `TypeError`.
 - **`LODOL_LOG` writes each line once** in an app that sets up logging of its own (`logging.basicConfig`, Django, uvicorn), not once from each handler.
-- **`folders.move` takes documents and websites as `folders.get` lists them**, `FolderItem`s, as it takes workflows.
+- **`folders.move` takes documents and websites as `FolderItem`s**, as an earlier `folders.move` returned them, as it takes workflows. (`folders.get` lists a folder's workflows and folders, not its documents or websites.)
 - **`values.create(name, columns=[])` raises `ValueError`** before anything is sent, rather than Lodol's general validation error.
 - The README no longer says `values.get` gives a Value's workflows in full: it names up to 50, so a `values.update` built from `workflow_ids` would drop the rest. Nor that any key up to 256 characters works: the limit counts a key as it is sent, percent-encoded.
 - **A list never skips items.** A page holding more than was asked for was cut to size, but the next page started after the whole of it, so the items past the cut were never given. They are now, and `limit=` still stops at its number.
@@ -58,6 +58,15 @@ Lodol's developer API now names things the same way everywhere, and the SDK foll
 - **A closed client says so** with a `LodolError`, not httpx's `RuntimeError`, and a `timeout` of `nan` is refused.
 - **A wait with `timeout=0` looks at the run.** `workflows.run(..., wait=True, timeout=0)`, `runs.retry(..., wait=True, timeout=0)` and `runs.wait(run, timeout=0)` given a `Run` raised `WaitTimeoutError` ("it couldn't be checked") without asking Lodol, where `runs.wait(run_id, timeout=0)` checked once. They now all check once.
 - **A timed-out check says how long it had.** `APITimeoutError` named the client's `timeout`, not the shorter one a wait gives its checks near the deadline.
+- **Lodol Local over HTTPS trusts `SSL_CERT_FILE` and `SSL_CERT_DIR`.** Reaching it directly, not through the environment's proxies, also stopped the SDK reading the environment's certificates, so one with a certificate of its own (mkcert, say) couldn't be reached however they were set.
+- **A key with a line break, space or curly quote in it is refused** with `ConfigurationError`, without repeating it. Sent as it was, httpx failed with the whole `Authorization` header, key and all, in the error's text, or with a `UnicodeEncodeError` that isn't a `LodolError`.
+- **`lodol.request` keeps a query written in the path** when given `params` too. httpx replaced one with the other, so `request("GET", "/runs?status=failed", params={"limit": 5})` listed every run. A parameter named in both is `params`'.
+- **A `timeout` of infinity is refused** with `ConfigurationError`. The client took it, and every request then raised `OverflowError`.
+- **A very large `max_retries` can't overflow the pause between tries**, which raised `OverflowError` after about a thousand of them.
+- **A wait isn't held up by an allowance used up long before.** A wait started after a request that used up the plan's requests for the minute paused for all of that minute, however long ago the request was, as Lodol had counted it then. It now pauses only for what's left of it.
+- **`values.create(name, None)` makes a Value that holds nothing**, rather than raising `ValueError` as if no value were given.
+- **`workflows.next_runs(count=...)` above 10 raises `ValueError`** before anything is sent, as Lodol gives at most 10 times for each schedule. Its documentation now says that for a workflow that's off, they're the times it would run if turned on.
+- **A row removed since it was read raises `ConflictError` with `code` `"row_changed"`** from `values.replace_row` and `remove_row`, as one changed since does, rather than `BadRequestError`. Lodol now says so; an older Lodol Local still answers `BadRequestError`.
 - **`approvals.answer` matches a button as Lodol does**, ignoring case and spacing, so `"Post  it"` is no longer refused before it's sent for a request whose button is `"Post it"`.
 - **`request()` sends dates and times as ISO 8601** in `params`, as the SDK does everywhere else, not with the space `str()` puts in a `datetime`.
 - **A `base_url` written `HTTP://…`** is reached directly, never through a proxy from the environment, as `http://` is.

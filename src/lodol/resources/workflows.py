@@ -296,9 +296,10 @@ class Workflows:
 
     def next_runs(self, workflow: WorkflowRef, *, count: int | None = None) -> Times:
         """When a workflow that runs on a schedule runs next: its next
-        ``count`` times for each schedule it has, together, soonest first.
-        One that doesn't run on a schedule is refused with
-        ``BadRequestError``.
+        ``count`` times (up to 10) for each schedule it has, together,
+        soonest first. For a workflow that's off, they're the times it would
+        run if it were turned on now: ``Workflow.on`` says which. One that
+        doesn't run on a schedule is refused with ``BadRequestError``.
         """
         response = self._client._send(_next_runs_request(workflow, count))
         return _parse_next_runs(response)
@@ -616,9 +617,10 @@ class AsyncWorkflows:
         self, workflow: WorkflowRef, *, count: int | None = None
     ) -> Times:
         """When a workflow that runs on a schedule runs next: its next
-        ``count`` times for each schedule it has, together, soonest first.
-        One that doesn't run on a schedule is refused with
-        ``BadRequestError``.
+        ``count`` times (up to 10) for each schedule it has, together,
+        soonest first. For a workflow that's off, they're the times it would
+        run if it were turned on now: ``Workflow.on`` says which. One that
+        doesn't run on a schedule is refused with ``BadRequestError``.
         """
         response = await self._client._send(_next_runs_request(workflow, count))
         return _parse_next_runs(response)
@@ -960,11 +962,19 @@ def _parse_next_runs(response: APIResponse) -> list[dt.datetime]:
     return sorted(moment for moment in map(parse_datetime, times) if moment is not None)
 
 
+# The most times Lodol gives for each schedule.
+_MAX_NEXT_RUNS = 10
+
+
 def _next_runs_request(workflow: WorkflowRef, count: int | None) -> APIRequest:
     params = None
     if count is not None:
-        if isinstance(count, bool) or not isinstance(count, int) or count < 1:
-            raise ValueError("count must be a whole number of 1 or more")
+        if (
+            isinstance(count, bool)
+            or not isinstance(count, int)
+            or not 1 <= count <= _MAX_NEXT_RUNS
+        ):
+            raise ValueError(f"count must be a whole number from 1 to {_MAX_NEXT_RUNS}")
         params = {"count": str(count)}
     return APIRequest("GET", _path(workflow, "next-runs"), params=params)
 
